@@ -1,0 +1,141 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {generateKeyPairSync,publicEncrypt,privateDecrypt,randomBytes,createHash}=require('node:crypto');
+const {_electron:electron}=require('playwright/test');
+const {saved,makeOtherProject,hostFixture,issue,show,currentSheet,request,state,until,suggest,snapshot}=require('./verify-collaboration.cjs');
+
+const [action,role,folder]=process.argv.slice(2);
+assert(['host','guest'].includes(role));
+assert(path.isAbsolute(folder));
+const file=name=>path.join(folder,name);
+const kv=name=>process.env['STATION_QA_'+name];
+const load=async name=>JSON.parse(await fs.readFile(file(name),'utf8'));
+let app;
+
+async function prepare(){
+  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,
+    privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+  const admission=randomBytes(32).toString('hex');
+  await fs.mkdir(folder,{recursive:true,mode:0o700});
+  await fs.writeFile(file('local.json'),JSON.stringify({admission,privateKey}),{flag:'wx',mode:0o600});
+  console.log(JSON.stringify({hash:createHash('sha256').update(admission).digest('hex'),publicKey}));
+}
+async function awaitFile(name){
+  const end=Date.now()+110_000;
+  do {
+    try {return await fs.readFile(file(name),'utf8');}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    await new Promise(resolve=>setTimeout(resolve,250));
+  } while(Date.now()<end);
+  throw Error('The private handoff expired.');
+}
+async function run(){
+  const local=await load('local.json');
+  const remote=await fs.readFile(file('peer.pem'),'utf8');
+  const endpoint=kv('SIGNAL_ENDPOINT');
+  const localWorker=kv('SIGNAL_LOOPBACK')==='1'&&/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint);
+  assert(localWorker||/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(endpoint));
+  const seat='cloudflare-live-'+role+'-'+randomBytes(6).toString('hex');
+  const binary=process.env.STATION_COLLAB_QA_BINARY;
+  assert(path.isAbsolute(binary)&&/Production Station Cloudflare QA(?:\.exe)?$/.test(binary));
+  app=await electron.launch({executablePath:binary,timeout:30000,env:{...process.env,
+    STATION_QA_BACKGROUND:'1',STATION_QA_SEAT:seat,STATION_QA_SIGNAL_LOOPBACK:localWorker?'1':'0',
+    STATION_QA_SIGNAL_STUN:localWorker?'0':'1',STATION_QA_SIGNAL_ADMISSION:local.admission}});
+  assert((await app.evaluate(({app})=>app.getPath('userData'))).endsWith(seat));
+  const page=await app.firstWindow();
+  page.setDefaultTimeout(12000);
+  const out=async (name,value)=>{
+    const encrypted=publicEncrypt({key:remote,oaepHash:'sha256'},Buffer.from(JSON.stringify(value))).toString('base64');
+    const staged=file('out-'+name+'.tmp');
+    await fs.writeFile(staged,encrypted,{flag:'wx',mode:0o600});
+    await fs.rename(staged,file('out-'+name));
+    console.log('Handoff '+name+' ready');
+  };
+  const receive=async name=>JSON.parse(privateDecrypt({key:local.privateKey,oaepHash:'sha256'},
+    Buffer.from(await awaitFile('in-'+name),'base64')).toString('utf8'));
+  assert.equal((await state(page)).mode,'local');
+  console.log('PASS isolated native app opened offline');
+  const checkIdle=localWorker&&kv('IDLE_BURST')==='1';
+  const rounds=checkIdle?[{suffix:'',value:'09:34'},{suffix:'-reconnect',value:'09:35'}]:[{suffix:'',value:'09:34'}];
+  const idle=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
+  if(role==='host'){
+    await saved(page);
+    await makeOtherProject({page,app});
+    const call=await hostFixture({page,app});
+    const issued=await issue(call);
+    const start=await currentSheet(call);
+    for(const {suffix,value} of rounds){
+      if(suffix)await request(page,'createInvite');
+      else await request(page,'start',{projectId:(await snapshot(page)).activeProject,displayName:'Fictional remote host'});
+      const code=(await state(page)).invite.code;
+      assert.equal(code.length,8);
+      await out('invite'+suffix,{code});
+      const comparison=await receive('guest-check'+suffix);
+      await until(page,s=>s.pendingGuests.length===1);
+      const device=(await state(page)).pendingGuests[0];
+      assert.equal(device.comparison,comparison.value);
+      await out('host-check'+suffix,{value:device.comparison});
+      await request(page,'approveJoin',{id:device.id,comparison:comparison.value});
+      console.log('PASS host approved verified synthetic guest'+(suffix?' on a fresh code':''));
+      if(checkIdle&&!suffix)await idle(17_000);
+      const targetId='daily:'+start.dayId+':generalCall';
+      await until(page,s=>s.suggestions.some(r=>r.targetId===targetId&&r.status==='pending'&&r.after===value));
+      const proposal=(await state(page)).suggestions.find(r=>r.targetId===targetId&&r.status==='pending'&&r.after===value);
+      if(checkIdle)assert.equal((await receive('submitted'+suffix)).value,value);
+      await show(page,app,'daily');
+      assert.notEqual((await currentSheet(call)).project.days.find(day=>day.id===start.dayId).overrides.generalCall,value);
+      await request(page,'approveSuggestion',{id:proposal.id});
+      assert.equal((await currentSheet(call)).project.days.find(day=>day.id===start.dayId).overrides.generalCall,value);
+      const archived=await call.evaluate(async()=>api.request('get',{id:project.id}).then(result=>result.revisions[0]));
+      assert.equal(archived.hash,issued);
+      await request(page,'revertSuggestion',{id:proposal.id});
+      const after=await call.evaluate(async()=>api.request('get',{id:project.id}).then(result=>result.revisions[0]));
+      assert.equal(after.hash,issued);
+      await request(page,'revoke',{id:device.id});
+    }
+    await request(page,'end');
+    assert.equal((await state(page)).mode,'local');
+    console.log('PASS approved, reverted and revoked; original issued PDF hash unchanged; End Session returned offline');
+  } else {
+    for(const {suffix,value} of rounds){
+      const {code}=await receive('invite'+suffix);
+      await request(page,'join',{code,displayName:'Fictional remote guest'});
+      await until(page,s=>Boolean(s.comparison));
+      const check=(await state(page)).comparison;
+      assert.equal((await state(page)).targets.length,0);
+      await out('guest-check'+suffix,{value:check});
+      assert.equal((await receive('host-check'+suffix)).value,check);
+      await request(page,'confirmPeer');
+      await until(page,s=>s.mode==='guest');
+      const approved=await state(page);
+      assert.deepEqual(new Set(approved.targets.map(row=>row.kind)),new Set(['lined','shots','schedule','daily']));
+      if(kv('FORCE_FALLBACK')==='1')assert.deepEqual(approved.route,['websocket']);
+      else assert(approved.route?.length&&approved.route.every(kind=>['host','srflx','prflx','websocket'].includes(kind)));
+      console.log('PASS selected route '+approved.route.join(' to '));
+      if(checkIdle&&!suffix){
+        await idle(18_000);
+        const resumed=await state(page);
+        assert.equal(resumed.mode,'guest');
+        assert.equal(resumed.online,true);
+        assert.deepEqual(resumed.route,['websocket']);
+        console.log('PASS remained connected for 18 seconds idle before a synthetic edit');
+      }
+      const daily=approved.targets.find(row=>row.id.endsWith(':generalCall')&&row.kind==='daily');
+      assert(daily);
+      await suggest(page,daily,value);
+      if(checkIdle)await out('submitted'+suffix,{value});
+      console.log('PASS remote synthetic suggestion delivered');
+      await until(page,s=>s.mode==='local');
+      assert.equal((await state(page)).targets.length,0);
+      console.log('PASS synthetic suggestion and immediate loss of shared view after revocation');
+    }
+  }
+}
+(async()=>action==='prepare'?prepare():run())().catch(error=>{
+  const detail=String(error?.message||'');
+  const reasons=['Address discovery timed out','The join request expired','Could not establish','Invalid peer connection description','outside the permitted WebRTC route','The collaboration service is busy','The networks did not permit','Could not verify the peer connection','Timeout 22000ms','did not match','The private handoff expired'];
+  console.error('Live fixture stopped.',reasons.find(value=>detail.includes(value))||'Check the last completed checkpoint.');
+  process.exitCode=1;
+}).finally(async()=>app?.close());

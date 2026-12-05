@@ -1,0 +1,12 @@
+export {Rendezvous} from './review-room-router.mjs';
+
+// Keep the stable account resource separate until production admission is ready.
+// No request can reach the Durable Object through this entry point.
+export default {
+  fetch() {
+    return Response.json({error:'Online collaboration is unavailable.'}, {
+      status:503,
+      headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}
+    });
+  }
+};

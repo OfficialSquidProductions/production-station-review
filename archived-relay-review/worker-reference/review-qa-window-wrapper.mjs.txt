@@ -1,0 +1,44 @@
+import beta,{Rendezvous as Beta} from './review-policy-worker.mjs';
+import {json} from './review-room-router.mjs';
+
+const until=env=>Number(env.STATION_CANARY_UNTIL);
+function open(env,now=Date.now()){
+  const cutoff=until(env);
+  return Number.isSafeInteger(cutoff)&&cutoff>now&&cutoff<=now+900000;
+}
+const closed=()=>json({error:'The isolated collaboration test is closed.'},503);
+
+export default {
+  fetch(request,env){
+    if(!open(env))return closed();
+    return beta.fetch(request,env);
+  }
+};
+
+export class Rendezvous extends Beta {
+  constructor(ctx,env){
+    super(ctx,env);
+    this.roomLimit=1;
+    this.relay.socketLimit=5;
+  }
+  fetch(request){
+    if(!open(this.env))return closed();
+    return super.fetch(request);
+  }
+  process(op,input,now){
+    if(!open(this.env,now))return closed();
+    if(Number.isSafeInteger(input.until))input.until=Math.min(input.until,until(this.env));
+    return super.process(op,input,now);
+  }
+  webSocketMessage(socket,message){
+    if(!open(this.env)){
+      socket.close(1000,'Test window ended.');
+      return;
+    }
+    super.webSocketMessage(socket,message);
+  }
+  async alarm(){
+    if(open(this.env))return super.alarm();
+    for(const socket of this.ctx.getWebSockets('relay-socket'))socket.close(1000,'Test window ended.');
+  }
+}

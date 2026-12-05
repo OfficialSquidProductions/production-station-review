@@ -1,0 +1,11 @@
+archive_file	original_source_path
+source/desktop-collaboration-candidate/script-call/station/collab-cloudflare/worker/wrangler.jsonc.review.txt	script-call/station/collab-cloudflare/worker/wrangler.jsonc
+source/desktop-collaboration-candidate/script-call/station/verify-collaboration-live.cjs.review.txt	script-call/station/verify-collaboration-live.cjs
+source/desktop-collaboration-candidate/script-call/tests/live-update.cjs.review.txt	script-call/tests/live-update.cjs
+source/desktop-collaboration-candidate/script-call/tools/publish_release.cjs.review.txt	script-call/tools/publish_release.cjs
+source/macos-026-reference/script-call/tests/live-update.cjs.review.txt	script-call/tests/live-update.cjs
+source/windows-026-reference/script-call/tests/live-update.cjs.review.txt	script-call/tests/live-update.cjs
+source/windows-collaboration-reference/script-call/station/collab-cloudflare/worker/wrangler.jsonc.review.txt	script-call/station/collab-cloudflare/worker/wrangler.jsonc
+source/windows-collaboration-reference/script-call/station/verify-collaboration-live.cjs.review.txt	script-call/station/verify-collaboration-live.cjs
+source/windows-collaboration-reference/script-call/tests/live-update.cjs.review.txt	script-call/tests/live-update.cjs
+source/windows-collaboration-reference/script-call/tools/publish_release.cjs.review.txt	script-call/tools/publish_release.cjs

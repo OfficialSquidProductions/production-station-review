@@ -1,0 +1,3 @@
+/worker/.wrangler/
+/worker/.dev.vars*
+/worker/.env*

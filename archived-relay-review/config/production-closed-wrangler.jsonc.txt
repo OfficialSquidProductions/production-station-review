@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "review-closed-example",
+  "main": "review-closed-entry.mjs",
+  "compatibility_date": "2026-11-13",
+  "workers_dev": false,
+  "preview_urls": false,
+  "logpush": false,
+  "observability": {
+    "enabled": false
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RENDEZVOUS",
+        "class_name": "Rendezvous"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "REDACTED_MIGRATION_LABEL",
+      "new_sqlite_classes": [
+        "Rendezvous"
+      ]
+    }
+  ]
+}

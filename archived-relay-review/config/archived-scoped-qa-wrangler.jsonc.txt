@@ -1,0 +1,34 @@
+{
+  "name": "review-scoped-qa-example",
+  "account_id": "REDACTED_PROVIDER_IDENTIFIER",
+  "main": "review-qa-window-wrapper.mjs",
+  "compatibility_date": "2026-11-13",
+  "workers_dev": false,
+  "preview_urls": false,
+  "logpush": false,
+  "observability": {
+    "enabled": false
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RENDEZVOUS",
+        "class_name": "Rendezvous"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "REDACTED_MIGRATION_LABEL",
+      "new_sqlite_classes": [
+        "Rendezvous"
+      ]
+    }
+  ],
+  "vars": {
+    "STATION_BETA_ENABLED": "1",
+    "STATION_RELAY_ENABLED": "1",
+    "STATION_DAILY_REQUESTS": "500",
+    "STATION_DAILY_RELAY_ATTEMPTS": "8"
+  }
+}

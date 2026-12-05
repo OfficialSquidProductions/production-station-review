@@ -1,0 +1,25 @@
+--- a/hosted-enrollment-qa.mjs
++++ b/hosted-enrollment-qa.mjs
+@@ -427,7 +427,7 @@
+       const from = fromHost ? hostCounter : guestState.counter;
+       const to = fromHost ? guestState.counter : hostCounter;
+       if (typeof message === "string" && message[0] === "~") {
+-        if (message.length > PRESENCE_SIZE + 1 || !/^~[A-Za-z0-9_-]+$/.test(message) || (from.presenceFrames || 0) >= PRESENCE_FRAMES || now - (from.presenceAt || 0) < 750) {
++        if (message.length > PRESENCE_SIZE + 1 || !/^~[A-Za-z0-9_-]+$/.test(message) || now - (from.presenceAt || 0) < 750) {
+           from.presenceDiscarded = (from.presenceDiscarded || 0) + 1;
+           if (from.presenceDiscarded > 16) {
+             this.close(peer, 1008);
+@@ -436,9 +436,12 @@
+           (fromHost ? host : guest).serializeAttachment(fromHost ? hostState : guestState);
+           return;
+         }
++        // Keep pacing in effect even after optional forwarding has gone quiet.
+         from.presenceAt = now;
+-        from.presenceFrames = (from.presenceFrames || 0) + 1;
++        const withinAllowance = (from.presenceFrames || 0) < PRESENCE_FRAMES;
++        if (withinAllowance) from.presenceFrames = (from.presenceFrames || 0) + 1;
+         (fromHost ? host : guest).serializeAttachment(fromHost ? hostState : guestState);
++        if (!withinAllowance) return;
+         if (fromHost) guest.send(message);
+         else host.send(peer + ":" + message);
+         return;

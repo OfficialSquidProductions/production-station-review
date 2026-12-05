@@ -1,0 +1,41 @@
+PASSIVE MAC QA TIMELINE — SANITIZED OBSERVATIONS ONLY
+
+Origins below are local test anchors; phases from different runs must not be aligned.
+
+A. Historical one-room forced-relay run (zero = guest close; guest monotonic clock)
+−846.548 s   A.G relay WebSocket opened.
+−308.657 s   A.G first renewed grant received, reporting 599.941 s remaining.
+             Successful lease poll immediately after that reported 598.751 s remaining.
+−248.922 s   Original grant deadline, already superseded by the renewed grant.
+  −5.525 s   A.G last successful HTTP lease poll, reporting 290.203 s of renewed lease remaining.
+  +0.000 s   A.G clean policy-class close, reported as WebSocket 1008. A.H initially stayed online.
+             The operator disabled the route later. No second renewal or rejoin was verified.
+             Exact close reason, ACK chronology, reliable-frame sequence/count and presence counters were not retained.
+
+B. Seven-seat capacity / isolation run (zero = signed native GO; forced relay)
+   +24.835 s   Saved edits in A (one host + four guests) and B (one host + one guest).
+  +560.612 s   First genuine grant renewal, lease sync and approved saves in both rooms.
+ +1100.944 s   Second genuine grant renewal, lease sync and approved saves in both rooms; original sockets still active.
+ +1106.724 s   One A guest returned on a fresh relay socket from the same installation and saved another edit; other sockets stayed open.
+ +1107.985 s   Explicit End Session affected A only; B saved again before ending.
+             Both rooms persisted four approved edits over the run. Grant refresh separation ranged 540.083–540.515 s; relay lease-sync lag ranged 0.061–0.424 s.
+             Sampled category values below are relative to each individual seat’s first observed open, not to global GO.
+  A.G2   grant renew: +536.875 s, +1077.084 s; lease sync: -0.188 s, +0.999 s, +31.326 s, +61.485 s, +91.647 s; normal close category: not sampled.
+  A.G3   grant renew: +537.747 s, +1077.830 s; lease sync: -0.202 s, +0.998 s, +31.271 s, +61.644 s, +91.824 s; normal close category: not sampled.
+  A.G4   grant renew: +536.857 s, +1077.012 s; lease sync: -0.221 s, +0.955 s, +31.221 s, +61.410 s, +91.599 s; normal close category: not sampled.
+  B.H   grant renew: +535.849 s, +1076.064 s; lease sync: +0.988 s, +31.085 s, +61.208 s, +91.289 s, +121.455 s; normal close category: not sampled.
+             Close category is retained as a category only; it does not establish an exact numeric close code.
+             The minute summaries contain no ACK values, frame sequence numbers or presence counters.
+
+C. Intentional one-host transport interruption (zero = that host socket cut)
+−0.004 s   Approved saves had been verified in both rooms.
++0.000 s   Local TCP transport of A.H deliberately interrupted while the host app stayed open. No numeric WebSocket close frame was observed in the retained checkpoint.
+   +14.746 s   The same process recovered the original A room. Three guests needed fresh approvals; last approved data survived and a further edit saved.
+   +16.093 s   Explicit End Session was separately verified. B remained on its original connection and continued saving.
+             No incident close code, server reason, ACK/frame sequence or exact presence counter is inferred from the interruption.
+
+D. Offline gate abort — no WebSockets
+A later Mac/Windows readiness attempt was cancelled before arm because the paired permit and active collector notice were absent at the verification deadline.
+Both lanes remained closed; no app contacted the relay. There is no socket-open time, close code, ACK or lease event to report.
+
+Evidence scope: pre-existing sanitized checkpoint and minute reports, plus the retained written incident review. No raw traces, packets, invitations, identifiers, absolute event timestamps or provider telemetry are included.

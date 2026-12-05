@@ -1,0 +1,61 @@
+{
+  "appId": "org.squidproductions.productionstation.local",
+  "productName": "Production Station",
+  "executableName": "Production Station",
+  "directories": {
+    "output": "../build/station-release"
+  },
+  "extraMetadata": {
+    "name": "production-station",
+    "description": "Production Station: film planning and call sheets by Squid Productions",
+    "version": "0.2.6",
+    "stationPublicRelease": true
+  },
+  "files": [
+    "desktop/**",
+    "!desktop/update*",
+    "!desktop/preview-location.cjs",
+    "!desktop/data-location.cjs",
+    "core/**",
+    "web/**",
+    "station/desk-preload.cjs",
+    "station/desk-runtime.cjs",
+    "station/linked-project.cjs",
+    "package.json",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "licenses/**"
+  ],
+  "extraResources": [
+    {
+      "from": "../desk",
+      "to": "desk",
+      "filter": [
+        "**/*",
+        "!**/__pycache__/**"
+      ]
+    }
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "publish": null,
+  "mac": {
+    "target": [
+      "dir"
+    ],
+    "identity": null,
+    "hardenedRuntime": false,
+    "category": "public.app-category.productivity",
+    "icon": "station/station.icns",
+    "minimumSystemVersion": "13.0",
+    "extendInfo": {
+      "CFBundleDisplayName": "Production Station",
+      "SUFeedURL": "https://raw.githubusercontent.com/OfficialSquidProductions/production-station/main/appcast.xml",
+      "SUPublicEDKey": "REVIEW_KEY_OMITTED",
+      "SUEnableAutomaticChecks": true,
+      "SUAllowsAutomaticUpdates": false
+    }
+  },
+  "afterPack": "station/station-release-after-pack.cjs",
+  "buildVersion": "26"
+}

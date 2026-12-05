@@ -1,0 +1,1416 @@
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __commonJS = (cb, mod) => function __require() {
+  try {
+    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  } catch (e) {
+    throw mod = 0, e;
+  }
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+// source module boundary
+var require_relay_limits = __commonJS({
+  "station/collab-cloudflare/review-relay-constants.cjs"(exports, module) {
+    "use strict";
+    module.exports = Object.freeze({
+      PROTOCOL: "station-relay-v2",
+      GUEST_LIMIT: 4,
+      MAX_SOCKETS: 300,
+      MAX_ATTEMPTS: 240,
+      ROOM_ATTEMPTS: 8,
+      PING: "!ping",
+      PONG: "!pong",
+      CHUNK: 32 * 1024,
+      PRESENCE_SIZE: 1536,
+      PRESENCE_INTERVAL: 1e3,
+      PRESENCE_FRAMES: 600,
+      OUTSTANDING: 16,
+      BYTE_LIMIT: 10 * 1024 * 1024,
+      FRAME_LIMIT: 1200,
+      WINDOW_LIMIT: 96,
+      LIFETIME: 10 * 6e4,
+      TICKET_MS: 2e4,
+      WIRE: /^[+.][A-Za-z0-9_-]+$/
+    });
+  }
+});
+// source module boundary
+var require_device_proof = __commonJS({
+  "station/collab-cloudflare/review-proof-format.cjs"(exports, module) {
+    "use strict";
+    var bytes = new TextEncoder();
+    var decoder = new TextDecoder("utf-8", { fatal: true });
+    var b64 = /^[A-Za-z0-9_-]+$/;
+    var ec = { name: "ECDSA", namedCurve: "P-256" };
+    var ecdsa = { name: "ECDSA", hash: "SHA-256" };
+    var PROOF_MS = 3e4;
+    var GRANT_MS = 10 * 6e4;
+    var ELIGIBILITY_MS = 24 * 60 * 6e4;
+    var DAY = 864e5;
+    function encode(data) {
+      return btoa(String.fromCharCode(...new Uint8Array(data))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    }
+    function decode(value) {
+      if (typeof value !== "string" || value.length > 3e3 || !b64.test(value)) throw Error("Invalid encoding.");
+      const output = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+      if (encode(output) !== value) throw Error("Invalid encoding.");
+      return output;
+    }
+    function random(size = 16) {
+      return encode(crypto.getRandomValues(new Uint8Array(size)));
+    }
+    async function digest(value) {
+      const hash = await crypto.subtle.digest("SHA-256", bytes.encode(value));
+      return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
+    }
+    async function publicKey(raw) {
+      const data = decode(raw);
+      if (data.length !== 65 || data[0] !== 4) throw Error("Invalid public key.");
+      return crypto.subtle.importKey("raw", data, ec, false, ["verify"]);
+    }
+    async function privateKey(pkcs8) {
+      return crypto.subtle.importKey("pkcs8", decode(pkcs8), ec, false, ["sign"]);
+    }
+    async function makeKeys() {
+      const keys = await crypto.subtle.generateKey(ec, true, ["sign", "verify"]);
+      return {
+        publicKey: encode(await crypto.subtle.exportKey("raw", keys.publicKey)),
+        privateKey: encode(await crypto.subtle.exportKey("pkcs8", keys.privateKey))
+      };
+    }
+    function claims(value) {
+      if (typeof value !== "string" || value.length > 3e3) throw Error("Invalid credential.");
+      const parts = value.split(".");
+      if (parts.length !== 2) throw Error("Invalid credential.");
+      const [payload, signature] = parts;
+      return { payload, signature: decode(signature), data: JSON.parse(decoder.decode(decode(payload))) };
+    }
+    async function certify(key, data) {
+      const payload = encode(bytes.encode(JSON.stringify(data)));
+      const signature = await crypto.subtle.sign(ecdsa, key, bytes.encode("station-owner-beta-v1." + payload));
+      return payload + "." + encode(signature);
+    }
+    async function checkCertificate(key, certificate) {
+      const { payload, signature, data } = claims(certificate);
+      if (signature.length !== 64 || !await crypto.subtle.verify(ecdsa, key, signature, bytes.encode("station-owner-beta-v1." + payload)))
+        throw Error("Invalid credential.");
+      return data;
+    }
+    async function proofValue(audience, operation, binding, body, time, nonce) {
+      return bytes.encode(JSON.stringify(["station-device-proof-v1", audience, operation, await digest(binding), await digest(body), time, nonce]));
+    }
+    async function proof(key, audience, operation, binding, body, now = Date.now()) {
+      const nonce = random(), signature = await crypto.subtle.sign(ecdsa, key, await proofValue(audience, operation, binding, body, now, nonce));
+      return now + "." + nonce + "." + encode(signature);
+    }
+    async function checkProof(key, value, audience, operation, binding, body, now) {
+      if (typeof value !== "string" || value.length > 145) throw Error("Invalid device proof.");
+      const [time, nonce, signature, ...extra] = value.split(".");
+      const at = Number(time);
+      if (extra.length || !Number.isSafeInteger(at) || String(at) !== time || Math.abs(at - now) > PROOF_MS || decode(nonce).length !== 16 || decode(signature).length !== 64 || !await crypto.subtle.verify(ecdsa, key, decode(signature), await proofValue(audience, operation, binding, body, at, nonce)))
+        throw Error("Invalid device proof.");
+      return { nonce, until: at + PROOF_MS + 1 };
+    }
+    module.exports = {
+      encode,
+      decode,
+      random,
+      digest,
+      publicKey,
+      privateKey,
+      makeKeys,
+      claims,
+      certify,
+      checkCertificate,
+      proof,
+      checkProof,
+      PROOF_MS,
+      GRANT_MS,
+      ELIGIBILITY_MS,
+      DAY
+    };
+  }
+});
+// source module boundary
+var require_hosted_qa_origin = __commonJS({
+  "station/collab-cloudflare/review-endpoint-placeholder.cjs"(exports, module) {
+    "use strict";
+    module.exports = "https://redacted.invalid";
+  }
+});
+// source module boundary
+import { DurableObject } from "cloudflare:workers";
+// source module boundary
+var import_relay_limits = __toESM(require_relay_limits(), 1);
+var {
+  PROTOCOL,
+  PING,
+  PONG,
+  CHUNK,
+  OUTSTANDING,
+  BYTE_LIMIT,
+  FRAME_LIMIT,
+  WINDOW_LIMIT,
+  LIFETIME,
+  TICKET_MS,
+  WIRE,
+  GUEST_LIMIT,
+  MAX_SOCKETS,
+  MAX_ATTEMPTS,
+  ROOM_ATTEMPTS,
+  PRESENCE_SIZE,
+  PRESENCE_FRAMES
+} = import_relay_limits.default;
+var LANE = /^[a-f0-9]{32}$/;
+var roomTag = (room) => "room:" + room;
+var peerTag = (peer) => "peer:" + peer;
+var counter = (now) => ({ bytes: 0, frames: 0, pending: 0, windowAt: now, windowCount: 0 });
+var CONTROL_PER_SECOND = 32;
+var CONTROL_PER_SOCKET = 128;
+var Relay = class {
+  constructor(owner, env) {
+    this.ctx = owner.ctx;
+    this.db = owner.db;
+    this.first = owner.first.bind(owner);
+    this.enabled = env.STATION_RELAY_ENABLED === "1";
+    this.socketLimit = Math.min(MAX_SOCKETS, owner.roomLimit * (GUEST_LIMIT + 1));
+    if (this.enabled) this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    const limit = Number(env.STATION_RELAY_ATTEMPT_LIMIT);
+    this.limit = Number.isInteger(limit) && limit > 0 && limit <= MAX_ATTEMPTS ? limit : 4;
+    this.reserveAttempt = owner.reserveRelayAttempt?.bind(owner) ?? (() => {
+      return Boolean(this.first(`INSERT INTO relay_budget VALUES(1,1)
+        ON CONFLICT(id) DO UPDATE SET spent=spent+1 WHERE spent<? RETURNING spent`, this.limit));
+    });
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS relays(peer TEXT PRIMARY KEY, room TEXT, marker TEXT, until INTEGER, accepted INTEGER DEFAULT 0,
+        closed INTEGER DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS relays_room ON relays(room);
+      CREATE TABLE IF NOT EXISTS relay_budget(id INTEGER PRIMARY KEY CHECK(id=1), spent INTEGER);
+      CREATE TABLE IF NOT EXISTS relay_room_budget(room TEXT PRIMARY KEY, spent INTEGER);
+      CREATE TABLE IF NOT EXISTS relay_hosts(room TEXT PRIMARY KEY, hash TEXT UNIQUE, admission TEXT, until INTEGER,
+        consumed INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS tickets(hash TEXT PRIMARY KEY, peer TEXT, side TEXT, admission TEXT, until INTEGER,
+        consumed INTEGER DEFAULT 0, UNIQUE(peer,side));
+    `);
+  }
+  current(peer, at) {
+    return this.first("SELECT * FROM relays WHERE peer=? AND closed=0 AND until>?", peer, at);
+  }
+  offer(b, room, peer, now, until, check2) {
+    check2(this.enabled, 503, "Encrypted forwarding is unavailable.");
+    const existing = this.current(peer.id, now);
+    if (existing?.marker === b.frame) return { expiresAt: existing.until };
+    check2(!this.first("SELECT peer FROM relays WHERE peer=?", peer.id) && peer.phase >= 2, 409, "This relay attempt already ended.");
+    check2(
+      this.first("SELECT COUNT(*) AS count FROM relays WHERE room=? AND closed=0 AND until>?", room.id, now).count < GUEST_LIMIT,
+      429,
+      "This session has reached its relayed guest limit."
+    );
+    check2(
+      (this.first("SELECT spent FROM relay_room_budget WHERE room=?", room.id)?.spent || 0) < ROOM_ATTEMPTS,
+      429,
+      "This session has used its relay attempts."
+    );
+    check2(this.reserveAttempt(now), 429, "The service has reached its encrypted relay limit.");
+    this.db.exec("INSERT INTO relay_room_budget VALUES(?,1) ON CONFLICT(room) DO UPDATE SET spent=spent+1", room.id);
+    const expiresAt = Math.min(now + LIFETIME, until, room.until);
+    this.db.exec("INSERT INTO relays(peer,room,marker,until) VALUES(?,?,?,?)", peer.id, room.id, b.frame, expiresAt);
+    this.db.exec("UPDATE peers SET until=? WHERE id=?", expiresAt, peer.id);
+    return { expiresAt };
+  }
+  accept(peer, now, until, check2) {
+    const relay = this.current(peer.id, now);
+    check2(this.enabled && relay, 404, "The relay is unavailable.");
+    const expiresAt = Math.min(relay.until, until);
+    if (!relay.accepted) {
+      this.db.exec("UPDATE relays SET accepted=1,until=? WHERE peer=?", expiresAt, peer.id);
+      this.db.exec("UPDATE peers SET until=? WHERE id=?", expiresAt, peer.id);
+    }
+    return { expiresAt };
+  }
+  ticket(b, side, admission, room, peer, now, admissionUntil, check2) {
+    check2(this.enabled && this.current(peer.id, now)?.accepted, 404, "Wait for both devices to approve the connection.");
+    if (side === "host") {
+      check2(!this.host(room.id), 409, "This session already has a host relay connection.");
+      const existing2 = this.first("SELECT * FROM relay_hosts WHERE room=? AND until>? AND consumed=0", room.id, now);
+      if (existing2?.hash === b.ticketHash) return { presence: true };
+      check2(!existing2, 409, "Wait for the host relay ticket to expire.");
+      this.db.exec("DELETE FROM relay_hosts WHERE room=?", room.id);
+      this.db.exec(
+        "INSERT INTO relay_hosts(room,hash,admission,until) VALUES(?,?,?,?)",
+        room.id,
+        b.ticketHash,
+        admission,
+        Math.min(now + TICKET_MS, room.until, admissionUntil)
+      );
+      return { presence: true };
+    }
+    const existing = this.first("SELECT * FROM tickets WHERE peer=? AND side=?", peer.id, side);
+    if (existing?.hash === b.ticketHash && !existing.consumed && existing.until > now) return { presence: true };
+    check2(!existing, 409, "This device already requested an encrypted connection.");
+    this.db.exec(
+      "INSERT INTO tickets(hash,peer,side,admission,until) VALUES(?,?,?,?,?)",
+      b.ticketHash,
+      peer.id,
+      side,
+      admission,
+      Math.min(now + TICKET_MS, admissionUntil)
+    );
+    return { presence: true };
+  }
+  publicPeer(peer, now) {
+    const relay = this.current(peer.id, now);
+    return relay ? { marker: relay.marker, accepted: relay.accepted === 1 } : void 0;
+  }
+  host(room) {
+    return this.ctx.getWebSockets(roomTag(room)).find((ws) => ws.readyState === 1);
+  }
+  guest(peer) {
+    return this.ctx.getWebSockets(peerTag(peer)).find((ws) => ws.readyState === 1);
+  }
+  socket(ticketHash, admission, now, check2) {
+    const host = this.first(
+      "SELECT * FROM relay_hosts WHERE hash=? AND admission=? AND consumed=0 AND until>?",
+      ticketHash,
+      admission,
+      now
+    );
+    const ticket = !host && this.first(
+      "SELECT * FROM tickets WHERE hash=? AND admission=? AND consumed=0 AND until>?",
+      ticketHash,
+      admission,
+      now
+    );
+    const relay = ticket && this.current(ticket.peer, now);
+    check2(
+      this.enabled && (host ? !this.host(host.room) : relay?.accepted && !this.guest(ticket.peer)),
+      403,
+      "The relay ticket expired or was used."
+    );
+    check2(this.ctx.getWebSockets("relay-socket").length < this.socketLimit, 429, "All encrypted relay sockets are in use.");
+    const [client, server] = Object.values(new WebSocketPair());
+    if (host) {
+      this.db.exec("UPDATE relay_hosts SET consumed=1 WHERE hash=?", ticketHash);
+      this.ctx.acceptWebSocket(server, [roomTag(host.room), "relay-socket"]);
+      server.serializeAttachment({ side: "host", room: host.room, ticket: ticketHash, lanes: {} });
+    } else {
+      this.db.exec("UPDATE tickets SET consumed=1 WHERE hash=?", ticketHash);
+      this.ctx.acceptWebSocket(server, [peerTag(relay.peer), "relay-socket"]);
+      server.serializeAttachment({ side: "guest", room: relay.room, peer: relay.peer, counter: counter(now) });
+      this.ready(this.host(relay.room), server);
+    }
+    return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": PROTOCOL } });
+  }
+  ready(host, guest) {
+    if (!host || !guest) return;
+    const state = host.deserializeAttachment();
+    const peer = guest.deserializeAttachment().peer;
+    const lane = state.lanes[peer];
+    if (!lane || lane.ready) return;
+    lane.ready = true;
+    host.serializeAttachment(state);
+    host.send(peer + ":!ready");
+    guest.send("!ready");
+  }
+  close(peer, code = 1e3) {
+    const relay = this.first("SELECT room FROM relays WHERE peer=?", peer);
+    const host = relay && this.host(relay.room);
+    const state = host?.deserializeAttachment();
+    if (state?.lanes[peer]) {
+      delete state.lanes[peer];
+      host.serializeAttachment(state);
+      try {
+        host.send(peer + ":!closed");
+      } catch {
+      }
+    }
+    const guest = this.guest(peer);
+    if (guest) try {
+      guest.close(code, code === 1e3 ? "Station session closed" : "Station relay limit or interruption");
+    } catch {
+    }
+    this.db.exec("UPDATE relays SET closed=1 WHERE peer=?", peer);
+    this.db.exec("DELETE FROM tickets WHERE peer=?", peer);
+  }
+  closeRoom(room) {
+    for (const { peer } of this.db.exec("SELECT peer FROM relays WHERE room=? AND closed=0", room)) this.close(peer);
+    const host = this.host(room);
+    if (host) try {
+      host.close(1e3, "Station session closed");
+    } catch {
+    }
+    this.db.exec("DELETE FROM relay_hosts WHERE room=?", room);
+    this.db.exec("DELETE FROM relay_room_budget WHERE room=?", room);
+  }
+  prune(now) {
+    for (const { peer } of this.db.exec("SELECT peer FROM relays WHERE closed=0 AND until<=?", now)) this.close(peer);
+    for (const { room } of this.db.exec("SELECT room FROM relay_hosts WHERE room NOT IN (SELECT id FROM rooms)")) this.closeRoom(room);
+    this.db.exec("DELETE FROM relay_room_budget WHERE room NOT IN (SELECT id FROM rooms)");
+    this.db.exec("DELETE FROM relays WHERE NOT EXISTS (SELECT 1 FROM peers WHERE peers.id=relays.peer)");
+  }
+  message(ws, message) {
+    const state = ws.deserializeAttachment();
+    const fromHost = state?.side === "host";
+    const peer = fromHost && typeof message === "string" && message[32] === ":" ? message.slice(0, 32) : state?.peer;
+    if (!state || !LANE.test(peer || "")) {
+      ws.close(1008, "Unknown relay seat");
+      return;
+    }
+    if (fromHost) message = message.slice(33);
+    try {
+      const now = Date.now(), relay = this.current(peer, now);
+      if (fromHost && (!relay || relay.room !== state.room || message === "!bind" || message === "!drop")) {
+        const control = state.control ??= { at: now, hits: 0, total: 0 };
+        if (now - control.at >= 1e3) {
+          control.at = now;
+          control.hits = 0;
+        }
+        if (++control.hits > CONTROL_PER_SECOND || ++control.total > CONTROL_PER_SOCKET) {
+          ws.close(1008, "Station relay control limit");
+          return;
+        }
+        ws.serializeAttachment(state);
+      }
+      if (!this.enabled || !relay?.accepted || relay.room !== state.room) {
+        if (fromHost && state.lanes[peer]) this.close(peer);
+        else if (fromHost) ws.send(peer + ":!closed");
+        else ws.close(1008, "Station relay channel closed");
+        return;
+      }
+      if (fromHost && message === "!drop") {
+        this.close(peer);
+        return;
+      }
+      const guest = fromHost ? this.guest(peer) : ws;
+      const host = fromHost ? ws : this.host(state.room);
+      if (!host) {
+        this.close(peer, 1008);
+        return;
+      }
+      const hostState = fromHost ? state : host.deserializeAttachment();
+      if (fromHost && message === "!bind") {
+        hostState.lanes[peer] ??= { ready: false, counter: counter(now) };
+        host.serializeAttachment(hostState);
+        this.ready(host, guest);
+        return;
+      }
+      if (!guest || !hostState.lanes[peer]?.ready) {
+        this.close(peer, 1008);
+        return;
+      }
+      const guestState = fromHost ? guest.deserializeAttachment() : state;
+      const hostCounter = hostState.lanes[peer].counter;
+      const from = fromHost ? hostCounter : guestState.counter;
+      const to = fromHost ? guestState.counter : hostCounter;
+      if (typeof message === "string" && message[0] === "~") {
+        if (message.length > PRESENCE_SIZE + 1 || !/^~[A-Za-z0-9_-]+$/.test(message) || (from.presenceFrames || 0) >= PRESENCE_FRAMES || now - (from.presenceAt || 0) < 750) {
+          from.presenceDiscarded = (from.presenceDiscarded || 0) + 1;
+          if (from.presenceDiscarded > 16) {
+            this.close(peer, 1008);
+            return;
+          }
+          (fromHost ? host : guest).serializeAttachment(fromHost ? hostState : guestState);
+          return;
+        }
+        from.presenceAt = now;
+        from.presenceFrames = (from.presenceFrames || 0) + 1;
+        (fromHost ? host : guest).serializeAttachment(fromHost ? hostState : guestState);
+        if (fromHost) guest.send(message);
+        else host.send(peer + ":" + message);
+        return;
+      }
+      if (message === "!ack") {
+        if (to.pending <= 0) {
+          this.close(peer, 1008);
+          return;
+        }
+        to.pending--;
+      } else {
+        if (now - from.windowAt >= 1e3) {
+          from.windowAt = now;
+          from.windowCount = 0;
+        }
+        if (typeof message !== "string" || message.length > CHUNK + 1 || !WIRE.test(message) || ++from.frames > FRAME_LIMIT || ++from.windowCount > WINDOW_LIMIT || from.pending >= OUTSTANDING || (from.bytes += message.length) > BYTE_LIMIT) {
+          this.close(peer, 1008);
+          return;
+        }
+        from.pending++;
+      }
+      host.serializeAttachment(hostState);
+      guest.serializeAttachment(guestState);
+      if (fromHost) guest.send(message);
+      else host.send(peer + ":" + message);
+    } catch {
+      try {
+        this.close(peer, 1011);
+      } catch {
+      }
+    }
+  }
+  disconnected(ws) {
+    const state = ws.deserializeAttachment();
+    if (!state) return;
+    try {
+      if (state.side === "guest") {
+        this.close(state.peer);
+        return;
+      }
+      const existing = this.first("SELECT hash FROM relay_hosts WHERE room=?", state.room);
+      if (existing?.hash !== state.ticket) return;
+      this.db.exec("DELETE FROM relay_hosts WHERE room=? AND hash=?", state.room, state.ticket);
+      for (const { peer } of this.db.exec("SELECT peer FROM relays WHERE room=? AND closed=0", state.room)) this.close(peer);
+    } catch {
+    }
+  }
+};
+// source module boundary
+var import_relay_limits2 = __toESM(require_relay_limits(), 1);
+var HEX32 = /^[a-f0-9]{32}$/;
+var HEX64 = /^[a-f0-9]{64}$/;
+var KEY = /^[A-Za-z0-9_-]{59}$/;
+var FRAME = /^[A-Za-z0-9_-]+$/;
+var MAX_BODY = 24 * 1024;
+var INVITE_MS = 12e4;
+var HANDSHAKE_MS = 12e4;
+var ROOM_MS = 30 * 6e4;
+var PHASES = ["welcome", "introduce", "offer", "answer"];
+var FIELDS = {
+  start: ["roomId"],
+  invite: ["roomId", "lookup", "commitment"],
+  join: ["lookup", "key"],
+  "host-poll": ["roomId"],
+  "guest-poll": ["roomId", "peerId"],
+  welcome: ["roomId", "peerId", "key"],
+  introduce: ["roomId", "peerId", "frame"],
+  offer: ["roomId", "peerId", "frame"],
+  answer: ["roomId", "peerId", "frame"],
+  "relay-offer": ["roomId", "peerId", "frame"],
+  "relay-accept": ["roomId", "peerId"],
+  "relay-ticket-host": ["roomId", "peerId", "ticketHash"],
+  "relay-ticket-guest": ["roomId", "peerId", "ticketHash"],
+  revoke: ["roomId", "peerId"],
+  leave: ["roomId", "peerId"],
+  end: ["roomId"]
+};
+var GUEST = /* @__PURE__ */ new Set(["join", "guest-poll", "introduce", "answer", "relay-accept", "relay-ticket-guest", "leave"]);
+var Rejected = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+};
+function check(ok, status, message) {
+  if (!ok) throw new Rejected(status, message);
+}
+var json = (data, status = 200, headers = {}) => Response.json(data, { status, headers: {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  ...headers
+} });
+var failure = (error) => error instanceof Rejected ? json(
+  { error: error.message },
+  error.status,
+  error.retryAfter ? { "retry-after": String(error.retryAfter) } : void 0
+) : json({ error: "Session service temporarily unavailable." }, 503);
+var sha = async (value) => Array.from(
+  new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
+  (byte) => byte.toString(16).padStart(2, "0")
+).join("");
+var valid = (rule, value) => typeof value === "string" && rule.test(value);
+async function readInput(request, maxBytes = MAX_BODY) {
+  check(request.headers.get("content-type") === "application/json", 415, "Expected JSON.");
+  check(request.body && !(Number(request.headers.get("content-length")) > maxBytes), 413, "Request too large.");
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(maxBytes);
+  let size = 0;
+  try {
+    for (; ; ) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (size + part.value.byteLength > bytes.length) {
+        void reader.cancel();
+        throw new Rejected(413, "Request too large.");
+      }
+      bytes.set(part.value, size);
+      size += part.value.byteLength;
+    }
+    try {
+      const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+      return { raw, body: JSON.parse(raw) };
+    } catch {
+      throw new Rejected(400, "Invalid JSON.");
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+function schema(op, body) {
+  check(
+    body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === FIELDS[op].length,
+    400,
+    "Invalid connection setup."
+  );
+  for (const key of FIELDS[op]) {
+    const val = body[key];
+    if (key === "frame") {
+      check(valid(FRAME, val) && val.length >= 39 && val.length <= (["introduce", "relay-offer"].includes(op) ? 768 : 22 * 1024), 400, "Invalid connection frame.");
+    } else {
+      const rule = key === "key" ? KEY : key === "lookup" || key === "commitment" || key === "ticketHash" ? HEX64 : HEX32;
+      check(valid(rule, val), 400, "Invalid connection setup.");
+    }
+  }
+}
+function same(a, b) {
+  if (!valid(HEX64, a) || !valid(HEX64, b)) return false;
+  let different = 0;
+  for (let i = 0; i < 64; i++) different |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return different === 0;
+}
+var Rendezvous = class extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.db = ctx.storage.sql;
+    const roomLimit = Number(env.STATION_ROOM_LIMIT);
+    this.roomLimit = Number.isInteger(roomLimit) && roomLimit > 0 && roomLimit <= 100 ? roomLimit : 2;
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, admission TEXT, secret TEXT, until INTEGER);
+      CREATE TABLE IF NOT EXISTS invites(lookup TEXT PRIMARY KEY, room TEXT UNIQUE, commitment TEXT, until INTEGER);
+      CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY, room TEXT, lookup TEXT UNIQUE, admission TEXT,
+        secret TEXT, until INTEGER, guest_key TEXT, commitment TEXT, phase INTEGER DEFAULT 0, frames TEXT DEFAULT '{}');
+      CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
+      CREATE TABLE IF NOT EXISTS budget(actor TEXT, bucket TEXT, until INTEGER, hits INTEGER, PRIMARY KEY(actor,bucket));
+    `);
+    this.relay = new Relay(this, env);
+  }
+  first(query, ...args) {
+    return this.db.exec(query, ...args).toArray()[0];
+  }
+  prune(now) {
+    this.db.exec("DELETE FROM peers WHERE until<=? OR room IN (SELECT id FROM rooms WHERE until<=?)", now, now);
+    this.db.exec("DELETE FROM invites WHERE until<=? OR room IN (SELECT id FROM rooms WHERE until<=?)", now, now);
+    this.db.exec("DELETE FROM rooms WHERE until<=?", now);
+    this.db.exec("DELETE FROM budget WHERE until<=?", now);
+    this.relay.prune(now);
+  }
+  rate(actor, bucket, now, limit) {
+    const result = this.first(`INSERT INTO budget VALUES(?,?,?,1)
+      ON CONFLICT(actor,bucket) DO UPDATE SET hits=hits+1 WHERE hits<?
+      RETURNING hits`, actor, bucket, now + 6e4, limit);
+    return Boolean(result);
+  }
+  operate(op, b, admission, credential, now, admissionUntil) {
+    if (op === "start") {
+      const previous = this.first("SELECT * FROM rooms WHERE id=?", b.roomId);
+      if (previous && same(previous.secret, credential) && same(previous.admission, admission)) return { expiresAt: previous.until };
+      check(!previous, 409, "Session identifier unavailable.");
+      check(this.first("SELECT COUNT(*) AS count FROM rooms").count < this.roomLimit, 503, "The pilot is full.");
+      const until = Math.min(now + ROOM_MS, admissionUntil);
+      this.db.exec("INSERT INTO rooms VALUES(?,?,?,?)", b.roomId, admission, credential, until);
+      return { expiresAt: until };
+    }
+    if (op === "join") {
+      const joinResult = (peer2) => ({
+        roomId: peer2.room,
+        peerId: peer2.id,
+        commitment: peer2.commitment,
+        expiresAt: Math.min(admissionUntil, this.first("SELECT until FROM rooms WHERE id=?", peer2.room).until)
+      });
+      const previous = this.first("SELECT * FROM peers WHERE lookup=?", b.lookup);
+      if (previous && same(previous.secret, credential) && same(previous.admission, admission) && previous.guest_key === b.key)
+        return joinResult(previous);
+      const invite = this.first("SELECT * FROM invites WHERE lookup=?", b.lookup);
+      check(invite && !previous, 404, "The code expired, was used, or is invalid.");
+      check(this.first("SELECT COUNT(*) AS count FROM peers WHERE room=?", invite.room).count < import_relay_limits2.default.GUEST_LIMIT, 429, "The session is full.");
+      const peerId = crypto.randomUUID().replaceAll("-", "");
+      const roomUntil = this.first("SELECT until FROM rooms WHERE id=?", invite.room).until;
+      const joinUntil = Math.min(now + HANDSHAKE_MS, admissionUntil, roomUntil);
+      this.db.exec(
+        "INSERT INTO peers(id,room,lookup,admission,secret,until,guest_key,commitment) VALUES(?,?,?,?,?,?,?,?)",
+        peerId,
+        invite.room,
+        b.lookup,
+        admission,
+        credential,
+        joinUntil,
+        b.key,
+        invite.commitment
+      );
+      this.db.exec("DELETE FROM invites WHERE lookup=?", b.lookup);
+      return joinResult({ room: invite.room, id: peerId, commitment: invite.commitment });
+    }
+    const room = this.first("SELECT * FROM rooms WHERE id=?", b.roomId);
+    const peer = b.peerId ? this.first("SELECT * FROM peers WHERE id=? AND room=?", b.peerId, b.roomId) : void 0;
+    const owner = GUEST.has(op) ? peer : room;
+    check(room && owner && same(owner.secret, credential) && same(owner.admission, admission), 404, "This session is unavailable.");
+    if (op === "invite") {
+      check(this.first("SELECT COUNT(*) AS count FROM peers WHERE room=?", b.roomId).count < import_relay_limits2.default.GUEST_LIMIT, 429, "The session is full.");
+      const existing = this.first("SELECT * FROM invites WHERE lookup=?", b.lookup);
+      if (existing?.room === b.roomId && existing.commitment === b.commitment) return { expiresAt: existing.until };
+      check(!existing && !this.first("SELECT id FROM peers WHERE lookup=?", b.lookup), 409, "Choose a fresh code.");
+      const until = Math.min(now + INVITE_MS, room.until);
+      this.db.exec("DELETE FROM invites WHERE room=?", b.roomId);
+      this.db.exec("INSERT INTO invites VALUES(?,?,?,?)", b.lookup, b.roomId, b.commitment, until);
+      return { expiresAt: until };
+    }
+    const publicPeer = (row) => ({ peerId: row.id, inviteId: row.lookup, guestKey: row.guest_key, phase: row.phase, expiresAt: row.until, frames: JSON.parse(row.frames), relay: this.relay.publicPeer(row, now) });
+    if (op === "host-poll") return { peers: this.db.exec("SELECT * FROM peers WHERE room=?", b.roomId).toArray().map(publicPeer) };
+    if (op === "guest-poll") return { peer: publicPeer(peer) };
+    if (op === "end") {
+      this.relay.closeRoom(b.roomId);
+      this.db.exec("DELETE FROM peers WHERE room=?", b.roomId);
+      this.db.exec("DELETE FROM invites WHERE room=?", b.roomId);
+      this.db.exec("DELETE FROM rooms WHERE id=?", b.roomId);
+      return {};
+    }
+    check(peer, 404, "The join request is unavailable.");
+    if (op === "revoke" || op === "leave") {
+      this.relay.close(peer.id);
+      this.db.exec("DELETE FROM peers WHERE id=?", b.peerId);
+      return {};
+    }
+    if (op === "relay-offer") return this.relay.offer(b, room, peer, now, admissionUntil, check);
+    if (op === "relay-accept") return this.relay.accept(peer, now, admissionUntil, check);
+    if (op === "relay-ticket-host" || op === "relay-ticket-guest")
+      return this.relay.ticket(b, GUEST.has(op) ? "guest" : "host", admission, room, peer, now, admissionUntil, check);
+    const frames = JSON.parse(peer.frames);
+    const index = PHASES.indexOf(op);
+    const frame = op === "welcome" ? b.key : b.frame;
+    if (peer.phase > index && frames[op] === frame) return {};
+    check(peer.phase === index, 409, "The connection setup step expired.");
+    frames[op] = frame;
+    const expiresAt = op === "answer" && !this.relay.current(peer.id, now) ? Math.min(admissionUntil, room.until) : peer.until;
+    this.db.exec("UPDATE peers SET phase=?,frames=?,until=? WHERE id=?", index + 1, JSON.stringify(frames), expiresAt, b.peerId);
+    return {};
+  }
+  async fetch(request) {
+    try {
+      const op = new URL(request.url).pathname.slice(1);
+      if (op === "relay-socket") return this.relay.socket(
+        request.headers.get("x-station-ticket"),
+        request.headers.get("x-station-admission"),
+        Date.now(),
+        check
+      );
+      const { body, admission, credential, until } = await request.json();
+      const now = Date.now();
+      if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(now + 6e4);
+      return this.ctx.storage.transactionSync(() => {
+        this.prune(now);
+        const bucket = op === "join" ? "join" : ["start", "invite"].includes(op) ? "create" : "session";
+        if (!this.rate(admission, bucket, now, bucket === "join" ? 12 : bucket === "create" ? 20 : 180)) return json({ error: "Too many requests. Try again in a minute." }, 429);
+        try {
+          return json(this.operate(op, body, admission, credential, now, until));
+        } catch (error) {
+          if (error instanceof Rejected) return failure(error);
+          throw error;
+        }
+      });
+    } catch (error) {
+      return failure(error);
+    }
+  }
+  webSocketMessage(socket, message) {
+    this.relay.message(socket, message);
+  }
+  webSocketClose(socket) {
+    this.relay.disconnected(socket);
+  }
+  webSocketError(socket) {
+    this.relay.disconnected(socket);
+  }
+  async alarm() {
+    this.ctx.storage.transactionSync(() => this.prune(Date.now()));
+    if (this.first("SELECT 1 FROM rooms LIMIT 1") || this.first("SELECT 1 FROM budget LIMIT 1"))
+      await this.ctx.storage.setAlarm(Date.now() + 6e4);
+  }
+};
+// source module boundary
+var PRODUCTION_LIMITS = Object.freeze({
+  requests: 1e4,
+  cleanup: 128,
+  relayAttempts: 24,
+  installChallenges: 64,
+  installAdmissions: 16,
+  rooms: 8
+});
+var DailyBudget = class {
+  constructor(sql) {
+    this.sql = sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS station_daily_usage(
+      bucket TEXT PRIMARY KEY, utc_day INTEGER NOT NULL, spent INTEGER NOT NULL
+    )`);
+  }
+  reserve(bucket, now, limit) {
+    if (!Object.hasOwn(PRODUCTION_LIMITS, bucket) || !Number.isSafeInteger(now) || !Number.isSafeInteger(limit) || limit < 1 || limit > PRODUCTION_LIMITS[bucket]) {
+      throw Error("Invalid collaboration budget.");
+    }
+    const day = Math.floor(now / 864e5);
+    const accepted = this.sql.exec(`INSERT INTO station_daily_usage VALUES(?,?,1)
+      ON CONFLICT(bucket) DO UPDATE SET utc_day=excluded.utc_day,
+        spent=CASE WHEN excluded.utc_day>utc_day THEN 1 ELSE spent+1 END
+      WHERE excluded.utc_day>utc_day OR (excluded.utc_day=utc_day AND spent<?)
+      RETURNING spent`, bucket, day, limit).toArray();
+    return accepted.length !== 0;
+  }
+};
+// source module boundary
+var import_device_proof = __toESM(require_device_proof(), 1);
+var INSTALL_CHALLENGE_MS = 6e4;
+var INSTALL_ROLES = Object.freeze(["host", "guest"]);
+var SOURCE_CHALLENGES = 12;
+var MAX_DEVICES = 32;
+function limitReached(now, message) {
+  const error = new Rejected(429, message);
+  error.retryAfter = Math.ceil((import_device_proof.default.DAY - now % import_device_proof.default.DAY) / 1e3);
+  throw error;
+}
+var InstallEnrollment = class {
+  constructor(sql, first, budget, limits4) {
+    this.sql = sql;
+    this.first = first;
+    this.budget = budget;
+    this.limits = limits4;
+    sql.exec(`CREATE TABLE IF NOT EXISTS station_install_devices(
+      id TEXT PRIMARY KEY, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS station_install_sources(
+      id TEXT PRIMARY KEY, utc_day INTEGER NOT NULL, spent INTEGER NOT NULL
+    );`);
+  }
+  prune(now) {
+    this.sql.exec("DELETE FROM station_install_devices WHERE until<=?", now);
+    this.sql.exec("DELETE FROM station_install_sources WHERE utc_day<?", Math.floor(now / import_device_proof.default.DAY));
+  }
+  has(id) {
+    return Boolean(this.first("SELECT 1 FROM station_install_devices WHERE id=?", id));
+  }
+  challenge(input, record, now, state, audience) {
+    check(!record || this.has(input.device), 409, "This device already has a separate online registration.");
+    const day = Math.floor(now / import_device_proof.default.DAY);
+    if ((this.first("SELECT spent FROM station_install_sources WHERE id=? AND utc_day=?", input.source, day)?.spent ?? 0) >= SOURCE_CHALLENGES)
+      limitReached(now, "Online setup has reached its limit for this connection. Try again after 00:00 UTC.");
+    if (!this.budget.reserve("installChallenges", now, this.limits.challenges))
+      limitReached(now, "Online setup has reached its daily limit. Try again after 00:00 UTC.");
+    this.sql.exec(`INSERT INTO station_install_sources VALUES(?,?,1)
+      ON CONFLICT(id) DO UPDATE SET spent=spent+1`, input.source, day);
+    return { challenge: {
+      type: "install-challenge",
+      audience,
+      key: input.key,
+      device: input.device,
+      roles: INSTALL_ROLES,
+      id: import_device_proof.default.random(),
+      revision: state.revision,
+      until: now + INSTALL_CHALLENGE_MS
+    } };
+  }
+  enroll(input, record, now, audience) {
+    if (record) {
+      check(this.has(input.device), 409, "This device already has a separate online registration.");
+      return { receipt: { type: "device", audience, key: input.key, device: input.device, roles: INSTALL_ROLES, until: record.until } };
+    }
+    check(
+      this.first("SELECT COUNT(*) AS count FROM station_devices WHERE revoked=0").count < MAX_DEVICES,
+      429,
+      "Online collaboration has reached its device limit."
+    );
+    if (!this.budget.reserve("installAdmissions", now, this.limits.admissions))
+      limitReached(now, "Online setup has reached its daily limit. Try again after 00:00 UTC.");
+    const until = now + 30 * import_device_proof.default.DAY;
+    this.sql.exec("INSERT INTO station_devices(id,roles,until) VALUES(?,?,?)", input.device, JSON.stringify(INSTALL_ROLES), until);
+    this.sql.exec("INSERT INTO station_install_devices VALUES(?,?)", input.device, until);
+    return { receipt: { type: "device", audience, key: input.key, device: input.device, roles: INSTALL_ROLES, until } };
+  }
+};
+// source module boundary
+var ActiveSessionLeases = class {
+  constructor(db, first) {
+    this.db = db;
+    this.first = first;
+    db.exec(`CREATE TABLE IF NOT EXISTS station_active_rooms(
+      id TEXT PRIMARY KEY, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS station_active_guests(
+      id TEXT PRIMARY KEY, until INTEGER NOT NULL
+    );`);
+  }
+  prune() {
+    this.db.exec(`DELETE FROM station_active_guests WHERE id NOT IN (SELECT id FROM peers);
+      DELETE FROM station_active_rooms WHERE id NOT IN (SELECT id FROM rooms);`);
+  }
+  started(roomId, now) {
+    const until = this.roomDeadline ? this.roomDeadline(now) : now + ROOM_MS;
+    check(Number.isSafeInteger(until) && until > now, 503, "The collaboration room window is closed.");
+    this.db.exec("INSERT OR IGNORE INTO station_active_rooms VALUES(?,?)", roomId, until);
+  }
+  room(roomId) {
+    return this.first("SELECT until FROM station_active_rooms WHERE id=?", roomId);
+  }
+  joined(peerId, grantUntil) {
+    this.db.exec("INSERT OR IGNORE INTO station_active_guests VALUES(?,?)", peerId, grantUntil);
+  }
+  hostPoll(roomId, grantUntil, hardLimit) {
+    const expiresAt = Math.min(grantUntil, hardLimit);
+    this.db.exec("UPDATE rooms SET until=? WHERE id=? AND until<?", expiresAt, roomId, expiresAt);
+    const active = this.first("SELECT until FROM rooms WHERE id=?", roomId).until;
+    for (const guest of this.db.exec("SELECT id FROM peers WHERE room=?", roomId)) this.refreshPeer(guest.id, active);
+    return active;
+  }
+  guestPoll(roomId, peerId, grantUntil) {
+    check(this.first("SELECT until FROM station_active_guests WHERE id=?", peerId), 404, "This join request ended.");
+    this.db.exec("UPDATE station_active_guests SET until=? WHERE id=? AND until<?", grantUntil, peerId, grantUntil);
+    const room = this.first("SELECT until FROM rooms WHERE id=?", roomId);
+    this.refreshPeer(peerId, room.until);
+    return this.first("SELECT until FROM peers WHERE id=?", peerId).until;
+  }
+  refreshPeer(peerId, hostUntil) {
+    const guest = this.first("SELECT until FROM station_active_guests WHERE id=?", peerId);
+    if (!guest) return;
+    const expiresAt = Math.min(hostUntil, guest.until);
+    const relay = this.first("SELECT accepted,closed FROM relays WHERE peer=?", peerId);
+    if (relay) {
+      if (!relay.accepted || relay.closed) return;
+      this.db.exec("UPDATE relays SET until=? WHERE peer=? AND until<?", expiresAt, peerId, expiresAt);
+    } else if (this.first("SELECT phase FROM peers WHERE id=?", peerId)?.phase !== 4) return;
+    this.db.exec("UPDATE peers SET until=? WHERE id=? AND until<?", expiresAt, peerId, expiresAt);
+  }
+};
+// source module boundary
+var import_device_proof2 = __toESM(require_device_proof(), 1);
+var import_relay_limits3 = __toESM(require_relay_limits(), 1);
+var PREFIX = "/station/v1/";
+var CLEANUP = /* @__PURE__ */ new Set(["end", "leave", "revoke"]);
+var ROLE_SET = /* @__PURE__ */ new Set(["host", "guest"]);
+var HEX642 = /^[a-f0-9]{64}$/;
+var OWNER_ID = /^[A-Za-z0-9_-]{22}$/;
+var CONTROL_MS = 6e4;
+var enc = new TextEncoder();
+var INSTALL_OPS = /* @__PURE__ */ new Set(["install-challenge", "install-enroll"]);
+var installEnabled = (env) => env.STATION_IN_APP_ENROLLMENT === "1";
+function budgetLimit(value, max) {
+  const number = value === void 0 ? max : Number(value);
+  if (!Number.isSafeInteger(number) || number < 1 || number > max) throw Error("Invalid production limits.");
+  return number;
+}
+function authentication(condition) {
+  check(condition, 403, "This device is not authorized for online collaboration.");
+}
+function configured(env) {
+  return env.STATION_BETA_ENABLED === "1" && typeof env.STATION_BETA_AUDIENCE === "string" && env.STATION_BETA_AUDIENCE.length > 0 && env.STATION_BETA_AUDIENCE.length <= 160 && env.STATION_OWNER_PUBLIC_KEY?.length === 87 && env.STATION_GRANT_SECRET?.length === 43;
+}
+function roles(value) {
+  return Array.isArray(value) && value.length >= 1 && value.length <= 2 && new Set(value).size === value.length && value.every((role) => ROLE_SET.has(role));
+}
+async function signingKey(env) {
+  const decoded = import_device_proof2.default.decode(env.STATION_GRANT_SECRET);
+  if (decoded.length !== 32) throw Error("Invalid service grant key.");
+  return crypto.subtle.importKey("raw", decoded, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+async function issue(env, data) {
+  const payload = import_device_proof2.default.encode(enc.encode(JSON.stringify(data)));
+  const signature = await crypto.subtle.sign("HMAC", await signingKey(env), enc.encode("station-service-beta-v1." + payload));
+  return payload + "." + import_device_proof2.default.encode(signature);
+}
+async function verifyIssued(env, value, type, now) {
+  const { payload, signature, data } = import_device_proof2.default.claims(value);
+  authentication(signature.length === 32 && await crypto.subtle.verify(
+    "HMAC",
+    await signingKey(env),
+    signature,
+    enc.encode("station-service-beta-v1." + payload)
+  ));
+  authentication(data.type === type && data.audience === env.STATION_BETA_AUDIENCE && roles(data.roles) && HEX642.test(data.device) && Number.isSafeInteger(data.until) && data.until > now && typeof data.key === "string" && await import_device_proof2.default.digest(data.key) === data.device);
+  return data;
+}
+async function verifyOwner(env, credential, type, now, max) {
+  const data = await import_device_proof2.default.checkCertificate(await import_device_proof2.default.publicKey(env.STATION_OWNER_PUBLIC_KEY), credential);
+  authentication(data.type === type && data.audience === env.STATION_BETA_AUDIENCE && Number.isSafeInteger(data.until) && data.until > now && data.until <= now + max);
+  return data;
+}
+async function prove(data, value, env, op, binding, raw, now) {
+  const proof = await import_device_proof2.default.checkProof(await import_device_proof2.default.publicKey(data.key), value, env.STATION_BETA_AUDIENCE, op, binding, raw, now);
+  return { device: data.device, roles: data.roles, key: data.key, until: data.until, revision: data.revision ?? 0, proof };
+}
+function oneField(body, field) {
+  authentication(body && Object.keys(body).length === 1 && typeof body[field] === "string");
+  return body[field];
+}
+async function installSource(request, env, now) {
+  const local = /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(env.STATION_BETA_AUDIENCE);
+  const address = local ? "loopback" : request.headers.get("cf-connecting-ip");
+  authentication(typeof address === "string" && (local || /^[a-f0-9:.]{1,45}$/i.test(address)));
+  const digest = await crypto.subtle.sign(
+    "HMAC",
+    await signingKey(env),
+    enc.encode("station-install-source-v1|" + Math.floor(now / import_device_proof2.default.DAY) + "|" + address.toLowerCase())
+  );
+  return import_device_proof2.default.encode(digest);
+}
+var production_beta_default = {
+  async fetch(request, env) {
+    try {
+      check(configured(env), 503, "Online collaboration is unavailable.");
+      const url = new URL(request.url), op = url.pathname.slice(PREFIX.length);
+      check(url.origin === env.STATION_BETA_AUDIENCE && url.pathname === PREFIX + op && !url.search, 404, "Unavailable.");
+      const now = Date.now();
+      let input;
+      if (op === "relay-socket") {
+        check(request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket", 404, "Unavailable.");
+        const parts = request.headers.get("sec-websocket-protocol")?.split(",").map((part) => part.trim()) || [];
+        authentication(parts.length === 4 && parts[0] === import_relay_limits3.default.PROTOCOL && parts[1].startsWith("grant.") && parts[2].startsWith("proof.") && /^ticket\.[a-f0-9]{64}$/.test(parts[3]));
+        const access = parts[1].slice(6), ticket = parts[3].slice(7);
+        const data = await verifyIssued(env, access, "grant", now);
+        input = { ...await prove(data, parts[2].slice(6), env, op, access, ticket, now), ticketHash: await sha(ticket) };
+      } else {
+        check(request.method === "POST" && (Object.hasOwn(FIELDS, op) || ["device-enroll", "device-grant", "device-revoke", "service-control"].includes(op) || INSTALL_OPS.has(op) && installEnabled(env)), 404, "Unavailable.");
+        const { raw, body } = await readInput(request, INSTALL_OPS.has(op) ? 4096 : void 0);
+        const signed = request.headers.get("x-station-device-proof");
+        if (op === "install-challenge") {
+          const key = oneField(body, "key");
+          authentication(key.length === 87);
+          input = await prove(
+            { key, device: await import_device_proof2.default.digest(key), roles: INSTALL_ROLES, until: now + INSTALL_CHALLENGE_MS },
+            signed,
+            env,
+            op,
+            "",
+            raw,
+            now
+          );
+          input.source = await installSource(request, env, now);
+        } else if (op === "install-enroll") {
+          const challenge = await verifyIssued(env, oneField(body, "challenge"), "install-challenge", now);
+          authentication(OWNER_ID.test(challenge.id) && challenge.until <= now + INSTALL_CHALLENGE_MS);
+          input = await prove(challenge, signed, env, op, "", raw, now);
+        } else if (op === "device-enroll") {
+          const grant = await verifyOwner(env, oneField(body, "eligibility"), "enroll", now, import_device_proof2.default.ELIGIBILITY_MS);
+          authentication(OWNER_ID.test(grant.id) && roles(grant.roles) && typeof grant.key === "string");
+          grant.device = await import_device_proof2.default.digest(grant.key);
+          input = { ...await prove(grant, signed, env, op, "", raw, now), eligibility: grant.id };
+        } else if (op === "device-grant") {
+          const grant = await verifyIssued(env, oneField(body, "receipt"), "device", now);
+          input = await prove(grant, signed, env, op, "", raw, now);
+        } else if (op === "device-revoke") {
+          const command = await verifyOwner(env, oneField(body, "authorization"), "revoke", now, 3e5);
+          authentication(HEX642.test(command.device));
+          input = { device: command.device, until: command.until + import_device_proof2.default.ELIGIBILITY_MS };
+        } else if (op === "service-control") {
+          const { action, revision, until } = await verifyOwner(env, oneField(body, "authorization"), "service-control", now, CONTROL_MS);
+          authentication(action === "status" || ["pause", "resume"].includes(action) && Number.isSafeInteger(revision) && revision >= 0 && revision < Number.MAX_SAFE_INTEGER);
+          input = { action, revision, until };
+        } else {
+          schema(op, body);
+          const access = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(request.headers.get("authorization") || "")?.[1];
+          const secret = request.headers.get("x-station-session") || "";
+          authentication(access && HEX642.test(secret));
+          const grant = await verifyIssued(env, access, "grant", now);
+          authentication(grant.roles.includes(GUEST.has(op) ? "guest" : "host"));
+          input = { ...await prove(grant, signed, env, op, access + "." + secret, raw, now), credential: await sha(secret), body };
+        }
+      }
+      const object = env.RENDEZVOUS.getByName("station-production-beta-v1");
+      try {
+        if (op === "relay-socket") return await object.fetch("https://redacted.invalid/relay-socket", {
+          headers: { upgrade: "websocket", "x-station-verified": JSON.stringify(input) }
+        });
+        return await object.fetch("https://redacted.invalid/" + op, { method: "POST", body: JSON.stringify(input) });
+      } catch {
+        return failure();
+      }
+    } catch (error) {
+      return error instanceof Rejected ? failure(error) : json({ error: "Authorization or connection setup failed." }, 403);
+    }
+  }
+};
+var Rendezvous2 = class extends Rendezvous {
+  constructor(ctx, env) {
+    super(ctx, { STATION_ROOM_LIMIT: String(PRODUCTION_LIMITS.rooms), STATION_RELAY_ENABLED: env.STATION_RELAY_ENABLED });
+    this.env = env;
+    this.daily = new DailyBudget(this.db);
+    this.activeLeases = new ActiveSessionLeases(this.db, this.first.bind(this));
+    this.install = new InstallEnrollment(this.db, this.first.bind(this), this.daily, {
+      challenges: budgetLimit(env.STATION_DAILY_INSTALL_CHALLENGES, PRODUCTION_LIMITS.installChallenges),
+      admissions: budgetLimit(env.STATION_DAILY_INSTALL_ADMISSIONS, PRODUCTION_LIMITS.installAdmissions)
+    });
+    this.requestLimit = budgetLimit(env.STATION_DAILY_REQUESTS, PRODUCTION_LIMITS.requests);
+    this.relayLimit = budgetLimit(env.STATION_DAILY_RELAY_ATTEMPTS, PRODUCTION_LIMITS.relayAttempts);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS station_devices(
+      id TEXT PRIMARY KEY, roles TEXT NOT NULL, until INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS station_eligibility(
+      id TEXT PRIMARY KEY, device TEXT NOT NULL, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS station_proofs(
+      device TEXT NOT NULL, nonce TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY(device,nonce)
+    );
+    CREATE TABLE IF NOT EXISTS station_service(
+      id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revision INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO station_service VALUES(1,0,0);`);
+  }
+  reserveRelayAttempt(now) {
+    return this.daily.reserve("relayAttempts", now, this.relayLimit);
+  }
+  prune(now) {
+    super.prune(now);
+    this.activeLeases.prune();
+    this.install.prune(now);
+    this.db.exec("DELETE FROM station_eligibility WHERE until<=?", now);
+    this.db.exec("DELETE FROM station_proofs WHERE until<=?", now);
+    this.db.exec("DELETE FROM station_devices WHERE until<=?", now);
+  }
+  registered(id, now) {
+    return this.first("SELECT * FROM station_devices WHERE id=? AND revoked=0 AND until>?", id, now);
+  }
+  retire(id, until) {
+    this.db.exec(`INSERT INTO station_devices(id,roles,until,revoked) VALUES(?,'[]',?,1)
+      ON CONFLICT(id) DO UPDATE SET revoked=1,until=max(station_devices.until,excluded.until)
+      WHERE revoked=0 OR station_devices.until<excluded.until`, id, until);
+    for (const { id: room } of this.db.exec("SELECT id FROM rooms WHERE admission=?", id)) {
+      this.relay.closeRoom(room);
+      this.db.exec("DELETE FROM invites WHERE room=?", room);
+      this.db.exec("DELETE FROM peers WHERE room=?", room);
+      this.db.exec("DELETE FROM rooms WHERE id=?", room);
+    }
+    for (const { id: peer } of this.db.exec("SELECT id FROM peers WHERE admission=?", id)) {
+      this.relay.close(peer);
+      this.db.exec("DELETE FROM peers WHERE id=?", peer);
+    }
+  }
+  serviceState() {
+    const { paused, revision } = this.first("SELECT paused,revision FROM station_service WHERE id=1");
+    return { paused: paused === 1, revision };
+  }
+  control(input, now) {
+    authentication(input.until > now);
+    const state = this.serviceState();
+    if (input.action === "status") return { service: state };
+    check(input.revision === state.revision, 409, "The service changed. Read its status again.");
+    const paused = input.action === "pause";
+    if (paused === state.paused) return { service: state, closeSockets: paused };
+    const revision = state.revision + 1;
+    this.db.exec("UPDATE station_service SET paused=?,revision=? WHERE id=1", paused ? 1 : 0, revision);
+    if (paused) {
+      this.db.exec(`DELETE FROM tickets; DELETE FROM relay_hosts; DELETE FROM relays;
+        DELETE FROM relay_room_budget; DELETE FROM peers; DELETE FROM invites; DELETE FROM rooms;`);
+    }
+    return { service: { paused, revision }, closeSockets: true };
+  }
+  closeServiceSockets() {
+    for (const socket of this.ctx.getWebSockets("relay-socket")) {
+      if (socket.readyState === 1) {
+        try {
+          socket.close(1e3, "Online collaboration paused.");
+        } catch {
+        }
+      }
+    }
+  }
+  process(op, input, now) {
+    if (op === "service-control") return this.control(input, now);
+    if (op === "device-revoke") {
+      this.retire(input.device, input.until);
+      return {};
+    }
+    const state = this.serviceState();
+    check(!state.paused, 423, "Online collaboration is paused.");
+    const record = this.registered(input.device, now);
+    if (INSTALL_OPS.has(op)) {
+      check(installEnabled(this.env), 404, "Unavailable.");
+      authentication(input.until > now && input.proof.until > now && !this.first("SELECT 1 FROM station_proofs WHERE device=? AND nonce=?", input.device, input.proof.nonce));
+      authentication(record || !this.first("SELECT 1 FROM station_devices WHERE id=?", input.device));
+      if (op === "install-enroll") authentication(input.revision === state.revision);
+      const result2 = op === "install-challenge" ? this.install.challenge(input, record, now, state, this.env.STATION_BETA_AUDIENCE) : this.install.enroll(input, record, now, this.env.STATION_BETA_AUDIENCE);
+      this.db.exec("INSERT INTO station_proofs VALUES(?,?,?)", input.device, input.proof.nonce, input.proof.until);
+      return result2;
+    }
+    const installation = this.install.has(input.device);
+    const renewable = installation && installEnabled(this.env) && this.env.STATION_ACTIVE_GRANT_RENEWAL === "1";
+    if (installation && !installEnabled(this.env) && !CLEANUP.has(op))
+      throw new Rejected(403, "In-app online setup is unavailable.");
+    const enrollment = op === "device-enroll";
+    if (!enrollment && op !== "device-grant")
+      check(input.revision === state.revision, 403, "Start a new collaboration session.");
+    authentication(enrollment || record);
+    if (enrollment && !record) authentication(!this.first("SELECT 1 FROM station_devices WHERE id=?", input.device));
+    authentication(input.until > now && input.proof.until > now && !this.first("SELECT 1 FROM station_proofs WHERE device=? AND nonce=?", input.device, input.proof.nonce));
+    const cleanup = CLEANUP.has(op);
+    if (!this.daily.reserve(cleanup ? "cleanup" : "requests", now, cleanup ? PRODUCTION_LIMITS.cleanup : this.requestLimit)) {
+      const error = new Rejected(429, "The online service reached its daily limit. Try again after 00:00 UTC.");
+      error.retryAfter = Math.ceil((import_device_proof2.default.DAY - now % import_device_proof2.default.DAY) / 1e3);
+      throw error;
+    }
+    this.db.exec("INSERT INTO station_proofs VALUES(?,?,?)", input.device, input.proof.nonce, input.proof.until);
+    if (enrollment || op === "device-grant") {
+      check(this.rate(input.device, "device", now, 6), 429, "Too many device requests. Try again in a minute.");
+      const claims = { audience: this.env.STATION_BETA_AUDIENCE, device: input.device, key: input.key };
+      if (enrollment) {
+        const used = this.first("SELECT device FROM station_eligibility WHERE id=?", input.eligibility);
+        if (used?.device === input.device && record) {
+          return { receipt: { ...claims, roles: JSON.parse(record.roles), type: "device", until: record.until } };
+        }
+        check(
+          !used && !this.first("SELECT 1 FROM station_devices WHERE id=?", input.device),
+          409,
+          "This eligibility has already been used."
+        );
+        check(
+          this.first("SELECT COUNT(*) AS count FROM station_devices WHERE revoked=0").count < MAX_DEVICES,
+          429,
+          "The beta has reached its device limit."
+        );
+        const until = now + 30 * import_device_proof2.default.DAY;
+        this.db.exec("INSERT INTO station_eligibility VALUES(?,?,?)", input.eligibility, input.device, input.until);
+        this.db.exec("INSERT INTO station_devices(id,roles,until) VALUES(?,?,?)", input.device, JSON.stringify(input.roles), until);
+        return { receipt: { ...claims, roles: input.roles, type: "device", until } };
+      }
+      return { renewable, grant: {
+        ...claims,
+        type: "grant",
+        roles: JSON.parse(record.roles),
+        revision: state.revision,
+        until: Math.min(record.until, now + import_device_proof2.default.GRANT_MS)
+      } };
+    }
+    if (op === "relay-socket") return this.relay.socket(input.ticketHash, input.device, now, check);
+    check(
+      cleanup || this.rate(input.device, op === "join" ? "join" : "session", now, op === "join" ? 12 : 120),
+      429,
+      "Too many session requests. Try again in a minute."
+    );
+    if (op === "start") {
+      const current = this.first("SELECT id FROM rooms WHERE admission=?", input.device);
+      check(!current || current.id === input.body.roomId, 429, "This device already hosts a session.");
+    }
+    const { body } = input, grantUntil = Math.min(record.until, input.until);
+    const existing = op === "start" && this.first("SELECT 1 FROM rooms WHERE id=?", body.roomId);
+    const result = this.operate(op, body, input.device, input.credential, now, grantUntil);
+    if (!renewable) return result;
+    if (op === "start") {
+      if (!existing) this.activeLeases.started(body.roomId, now);
+      return { ...result, renewable: Boolean(this.activeLeases.room(body.roomId)) };
+    }
+    if (op === "join" && this.activeLeases.room(result.roomId)) {
+      this.activeLeases.joined(result.peerId, grantUntil);
+      return { ...result, renewable: true };
+    }
+    const active = (op === "host-poll" || op === "guest-poll") && this.activeLeases.room(body.roomId);
+    if (!active) return result;
+    if (op === "host-poll") {
+      const expiresAt = this.activeLeases.hostPoll(body.roomId, grantUntil, active.until);
+      return { ...this.operate(op, body, input.device, input.credential, now, grantUntil), expiresAt };
+    }
+    if (this.activeLeases.first("SELECT 1 FROM station_active_guests WHERE id=?", body.peerId)) {
+      const expiresAt = this.activeLeases.guestPoll(body.roomId, body.peerId, grantUntil);
+      return { ...this.operate(op, body, input.device, input.credential, now, grantUntil), expiresAt };
+    }
+    return result;
+  }
+  async fetch(request) {
+    try {
+      check(configured(this.env), 503, "Online collaboration is unavailable.");
+      const op = new URL(request.url).pathname.slice(1), socket = op === "relay-socket";
+      const input = socket ? JSON.parse(request.headers.get("x-station-verified")) : await request.json();
+      const now = Date.now();
+      if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(now + 6e4);
+      const result = this.ctx.storage.transactionSync(() => {
+        this.prune(now);
+        try {
+          return this.process(op, input, now);
+        } catch (error) {
+          if (error instanceof Rejected) return failure(error);
+          throw error;
+        }
+      });
+      if (result instanceof Response) return result;
+      if (result.service) {
+        if (result.closeSockets) this.closeServiceSockets();
+        return json(result.service);
+      }
+      if (result.grant) return json({ grant: await issue(this.env, result.grant), expiresAt: result.grant.until, renewable: result.renewable });
+      if (result.receipt) return json({ receipt: await issue(this.env, result.receipt) });
+      if (result.challenge) return json({ challenge: await issue(this.env, result.challenge) });
+      return json(result);
+    } catch (error) {
+      return failure(error);
+    }
+  }
+  webSocketMessage(socket, message) {
+    if (this.serviceState().paused) {
+      if (socket.readyState === 1) socket.close(1e3, "Online collaboration paused.");
+      return;
+    }
+    super.webSocketMessage(socket, message);
+  }
+  async alarm() {
+    if (this.serviceState().paused) this.closeServiceSockets();
+    await super.alarm();
+  }
+};
+// source module boundary
+var import_hosted_qa_origin = __toESM(require_hosted_qa_origin(), 1);
+var origin = typeof STATION_LOCAL_QA_ORIGIN === "undefined" ? import_hosted_qa_origin.default : STATION_LOCAL_QA_ORIGIN;
+var qaProfiles = Object.freeze({ "seven-seat-23m": 24 * 6e4, "seven-seat-soak-60m": 65 * 6e4 });
+var qaSeats = Object.freeze({
+  orchidHost: { role: "host", host: "orchidHost" },
+  orchidGuest1: { role: "guest", host: "orchidHost" },
+  orchidGuest2: { role: "guest", host: "orchidHost" },
+  orchidGuest3: { role: "guest", host: "orchidHost" },
+  orchidGuest4: { role: "guest", host: "orchidHost" },
+  cobaltHost: { role: "host", host: "cobaltHost" },
+  cobaltGuest: { role: "guest", host: "cobaltHost" }
+});
+var seatNames = Object.keys(qaSeats);
+var enrollmentOps = /* @__PURE__ */ new Set(["install-challenge", "install-enroll", "device-grant", "relay-socket"]);
+function policy(env, now = Date.now()) {
+  if (env.STATION_CANARY_ENABLED !== "1" || env.STATION_BETA_AUDIENCE !== origin || env.STATION_IN_APP_ENROLLMENT !== "1" || env.STATION_ACTIVE_GRANT_RENEWAL !== "1") return;
+  const { STATION_CANARY_START: startValue, STATION_CANARY_UNTIL: untilValue, STATION_CANARY_PROFILE: profile } = env;
+  if (!Object.hasOwn(qaProfiles, profile) || typeof startValue !== "string" || typeof untilValue !== "string" ||
+      !/^\d{13}$/.test(startValue) || !/^\d{13}$/.test(untilValue)) return;
+  const start = Number(startValue), until = Number(untilValue);
+  if (start > now || until <= now || until - start !== qaProfiles[profile]) return;
+  let ids;
+  try {
+    ids = JSON.parse(env.STATION_CANARY_DEVICE_IDS);
+  } catch {
+    return;
+  }
+  if (!ids || typeof ids !== "object" || Array.isArray(ids) || Object.keys(ids).length !== seatNames.length ||
+      seatNames.some((seat) => !Object.hasOwn(ids, seat) || typeof ids[seat] !== "string" || !/^[a-f0-9]{64}$/.test(ids[seat])) ||
+      new Set(seatNames.map((seat) => ids[seat])).size !== seatNames.length) return;
+  return { start, until, ids, profile, admission: JSON.stringify([profile, ...seatNames.map((seat) => ids[seat])]) };
+}
+var closed = () => json({ error: "The isolated collaboration test is closed." }, 503);
+var unavailable = () => json({ error: "Unavailable." }, 404);
+var hosted_enrollment_qa_default = {
+  fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.origin !== origin) return unavailable();
+    const live = policy(env);
+    if (!live) return closed();
+    if (url.pathname === "/station/v1/device-enroll") return unavailable();
+    const name = "station-hosted-enrollment-qa-seven-" + live.profile + "-" + live.start;
+    return production_beta_default.fetch(request, { ...env, RENDEZVOUS: { getByName: () => env.RENDEZVOUS.getByName(name) } });
+  }
+};
+var Rendezvous3 = class extends Rendezvous2 {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.roomLimit = 2;
+    this.relay.socketLimit = seatNames.length;
+    this.activeLeases.roomDeadline = (now) => this.active(now)?.until ?? now;
+    this.db.exec(`CREATE TABLE IF NOT EXISTS hosted_qa_window (
+      id INTEGER PRIMARY KEY CHECK(id=1), start INTEGER, until INTEGER, admission TEXT)`);
+  }
+  active(now = Date.now()) {
+    const live = policy(this.env, now);
+    const saved = this.first("SELECT start,until,admission FROM hosted_qa_window WHERE id=1");
+    if (live && (!saved || saved.start === live.start && saved.until === live.until && saved.admission === live.admission)) return live;
+  }
+  async fetch(request) {
+    const now = Date.now();
+    const live = this.active(now);
+    if (!live) return closed();
+    this.db.exec("INSERT OR IGNORE INTO hosted_qa_window VALUES(1,?,?,?)", live.start, live.until, live.admission);
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > live.until) {
+      await this.ctx.storage.setAlarm(Math.min(live.until, now + 6e4));
+    }
+    return super.fetch(request);
+  }
+  process(op, input, now) {
+    const live = this.active(now);
+    if (!live) return closed();
+    if (op === "service-control") {
+      const result = super.process(op, input, now);
+      if (input.action === "pause" && result.service?.paused === true) {
+        this.purgeTerminalScope();
+        return { ...result, closeSockets: true, service: { ...result.service, qaScopePurged: true } };
+      }
+      return result;
+    }
+    const seat = seatNames.find((name) => live.ids[name] === input.device);
+    check(seat && op !== "device-enroll", 403, "This installation is not admitted to the QA canary.");
+    const assignment = qaSeats[seat];
+    const bounded = { ...input, until: Math.min(input.until, live.until) };
+    if (op === "device-revoke" || op === "relay-socket") return super.process(op, bounded, now);
+    if (enrollmentOps.has(op)) {
+      const result = super.process(op, bounded, now);
+      for (const kind of ["challenge", "receipt", "grant"]) {
+        if (result[kind]) result[kind] = { ...result[kind], roles: [assignment.role] };
+      }
+      return result;
+    }
+    check(Object.hasOwn(FIELDS, op) && assignment.role === (GUEST.has(op) ? "guest" : "host"),
+      403, "This operation is unavailable for the assigned QA seat.");
+    const assignedHost = live.ids[assignment.host];
+    if (op !== "join" && op !== "start") {
+      const correct = this.first("SELECT id FROM rooms WHERE id=? AND admission=?", input.body.roomId, assignedHost);
+      check(correct, 404, "This session is unavailable.");
+    }
+    if (op === "join") {
+      const assignedRoom = this.first(`SELECT r.id FROM rooms r
+        WHERE r.admission=? AND r.id IN (
+          SELECT room FROM invites WHERE lookup=? UNION SELECT room FROM peers WHERE lookup=?
+        )`, assignedHost, input.body.lookup, input.body.lookup);
+      check(assignedRoom, 404, "The code expired, was used, or is invalid.");
+      const occupied = this.first(
+        "SELECT lookup FROM peers WHERE room=? AND admission=?",
+        assignedRoom.id,
+        input.device
+      );
+      check(!occupied || occupied.lookup === input.body.lookup, 429, "This guest seat is already in use.");
+    }
+    return super.process(op, bounded, now);
+  }
+  webSocketMessage(socket, message) {
+    if (!this.active()) {
+      if (socket.readyState === 1) socket.close(1e3, "QA canary closed.");
+      return;
+    }
+    super.webSocketMessage(socket, message);
+  }
+  purgeTerminalScope() {
+    this.db.exec(`DELETE FROM tickets; DELETE FROM relay_hosts; DELETE FROM relays;
+      DELETE FROM relay_room_budget; DELETE FROM relay_budget; DELETE FROM peers; DELETE FROM invites; DELETE FROM rooms;
+      DELETE FROM station_active_guests; DELETE FROM station_active_rooms;
+      DELETE FROM station_install_devices; DELETE FROM station_install_sources; DELETE FROM station_eligibility;
+      DELETE FROM station_devices; DELETE FROM station_proofs; DELETE FROM station_daily_usage; DELETE FROM budget;
+      UPDATE hosted_qa_window SET admission=NULL WHERE id=1;`);
+  }
+  async alarm() {
+    const live = this.active();
+    if (!live) {
+      this.ctx.storage.transactionSync(() => this.purgeTerminalScope());
+      this.closeServiceSockets();
+      return;
+    }
+    await super.alarm();
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || scheduled > live.until) await this.ctx.storage.setAlarm(live.until);
+  }
+};
+export {
+  Rendezvous3 as Rendezvous,
+  hosted_enrollment_qa_default as default
+};

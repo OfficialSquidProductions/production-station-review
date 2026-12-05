@@ -1,0 +1,65 @@
+import device from '../review-proof-format.cjs';
+import {check,Rejected} from './review-room-router.mjs';
+
+export const INSTALL_CHALLENGE_MS=60_000;
+export const INSTALL_ROLES=Object.freeze(['host','guest']);
+const SOURCE_CHALLENGES=12;
+export const MAX_DEVICES=32;
+
+export function limitReached(now,message){
+  const error=new Rejected(429,message);
+  error.retryAfter=Math.ceil((device.DAY-now%device.DAY)/1000);
+  throw error;
+}
+
+export class InstallEnrollment {
+  constructor(sql,first,budget,limits){
+    this.sql=sql;
+    this.first=first;
+    this.budget=budget;
+    this.limits=limits;
+    sql.exec(`CREATE TABLE IF NOT EXISTS station_install_devices(
+      id TEXT PRIMARY KEY, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS station_install_sources(
+      id TEXT PRIMARY KEY, utc_day INTEGER NOT NULL, spent INTEGER NOT NULL
+    );`);
+  }
+
+  prune(now){
+    this.sql.exec('DELETE FROM station_install_devices WHERE until<=?',now);
+    this.sql.exec('DELETE FROM station_install_sources WHERE utc_day<?',Math.floor(now/device.DAY));
+  }
+
+  has(id){
+    return Boolean(this.first('SELECT 1 FROM station_install_devices WHERE id=?',id));
+  }
+
+  challenge(input,record,now,state,audience){
+    check(!record||this.has(input.device),409,'This device already has a separate online registration.');
+    const day=Math.floor(now/device.DAY);
+    if((this.first('SELECT spent FROM station_install_sources WHERE id=? AND utc_day=?',input.source,day)?.spent??0)>=SOURCE_CHALLENGES)
+      limitReached(now,'Online setup has reached its limit for this connection. Try again after 00:00 UTC.');
+    if(!this.budget.reserve('installChallenges',now,this.limits.challenges))
+      limitReached(now,'Online setup has reached its daily limit. Try again after 00:00 UTC.');
+    this.sql.exec(`INSERT INTO station_install_sources VALUES(?,?,1)
+      ON CONFLICT(id) DO UPDATE SET spent=spent+1`,input.source,day);
+    return {challenge:{type:'install-challenge',audience,key:input.key,device:input.device,roles:INSTALL_ROLES,
+      id:device.random(),revision:state.revision,until:now+INSTALL_CHALLENGE_MS}};
+  }
+
+  enroll(input,record,now,audience){
+    if(record){
+      check(this.has(input.device),409,'This device already has a separate online registration.');
+      return {receipt:{type:'device',audience,key:input.key,device:input.device,roles:INSTALL_ROLES,until:record.until}};
+    }
+    check(this.first('SELECT COUNT(*) AS count FROM station_devices WHERE revoked=0').count<MAX_DEVICES,429,
+      'Online collaboration has reached its device limit.');
+    if(!this.budget.reserve('installAdmissions',now,this.limits.admissions))
+      limitReached(now,'Online setup has reached its daily limit. Try again after 00:00 UTC.');
+    const until=now+30*device.DAY;
+    this.sql.exec('INSERT INTO station_devices(id,roles,until) VALUES(?,?,?)',input.device,JSON.stringify(INSTALL_ROLES),until);
+    this.sql.exec('INSERT INTO station_install_devices VALUES(?,?)',input.device,until);
+    return {receipt:{type:'device',audience,key:input.key,device:input.device,roles:INSTALL_ROLES,until}};
+  }
+}

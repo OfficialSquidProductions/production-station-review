@@ -1,0 +1,133 @@
+{
+  "members": {
+    "client-reference/review-client-presence.cjs.txt": {
+      "sha256": "3560d13cc0068c6b8da5c7eab2f532b7a05c377100d4ba7386e467726069306b",
+      "bytes": 5465,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "client-reference/review-client-renewal.cjs.txt": {
+      "sha256": "687e15fb9fcf343969543d14b0624611fd2aa65376e91528c394556a0ffd7616",
+      "bytes": 21322,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "client-reference/review-client-socket.cjs.txt": {
+      "sha256": "87ef37e5188706698820437974884958a8784ad2ad78232c78db105b04fd73c0",
+      "bytes": 7879,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "client-reference/review-endpoint-placeholder.cjs.txt": {
+      "sha256": "03649c071a750eee3ab734260f62a12a38dbb0f8415e3d633c88ea807ab23ef3",
+      "bytes": 60,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "client-reference/review-proof-format.cjs.txt": {
+      "sha256": "8e6a1c8534abc304bb21224940c5914497f9802e861d139c69c4831d3def4bbc",
+      "bytes": 3735,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "client-reference/review-relay-constants.cjs.txt": {
+      "sha256": "4e5b75b2ceeea48e495eef4049e615fc1ecd88e13af743d669a7a539fd08d5b5",
+      "bytes": 512,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "config/archived-beta-qa-wrangler.jsonc.txt": {
+      "sha256": "6154daf2e0d5f49067ee3d5dfe5067f004885706b97b2ba5dc49ec15b8ec9936",
+      "bytes": 558,
+      "scope": "Archived QA configuration."
+    },
+    "config/archived-scoped-qa-wrangler.jsonc.txt": {
+      "sha256": "44ce2414a81b739a4db7a74f87995687385c6d6fa89a328eb85be6e98fb08ea4",
+      "bytes": 714,
+      "scope": "Archived scoped QA configuration."
+    },
+    "config/base-reference-wrangler.jsonc.txt": {
+      "sha256": "578355c20bbeaa960a537bc49240dd016c6ada7e43fb29379890d94f029dd369",
+      "bytes": 529,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "config/production-closed-wrangler.jsonc.txt": {
+      "sha256": "11b112a590f2ee402d8ef936bb9fafab840c2bbc2efe1880e7d1caa6a5a054c6",
+      "bytes": 556,
+      "scope": "Archived production-config candidate selects parked closure entry; current deployment unknown."
+    },
+    "config/reviewed-hosted-qa-wrangler.jsonc.txt": {
+      "sha256": "441e094b88f9186cc761f6f9889aa1a545608b93712c57ab359a0b40747f2462",
+      "bytes": 853,
+      "scope": "Retained closed hosted QA config. No live account/version/routing state."
+    },
+    "evidence/passive-mac-relative-timeline.txt": {
+      "sha256": "c05c1e82fb5be626ca146916f212dbe0c6f665d777bb8121e8f183df6665a248",
+      "bytes": 3895,
+      "scope": "Observed aggregate evidence only, with unknown counters explicitly labeled."
+    },
+    "readme.txt": {
+      "sha256": "0f336bff40b030fddc0b351fab22824bd06e3a03eefb7c97557d38a54cc326c7",
+      "bytes": 3029,
+      "scope": "Scope, provenance and omissions."
+    },
+    "reviewed-qa/review-qa-seven-seat-build.mjs.txt": {
+      "sha256": "f741ca84ea64f110a24281252ae0d869e9b6b56213a966c24104462659095a0c",
+      "bytes": 68601,
+      "scope": "Reviewed archived seven-seat hosted QA Worker build; no assertion about current deployment."
+    },
+    "reviewed-qa/review-qa-two-room-build.mjs.txt": {
+      "sha256": "db3e40d7034fca9344983405a3d67ea060132acbf8cb119e1838fa390a490688",
+      "bytes": 66663,
+      "scope": "Reviewed archived two-role hosted QA Worker build; no assertion about current deployment."
+    },
+    "worker-reference/review-closed-entry.mjs.txt": {
+      "sha256": "98a4c54d01b36aa6269fed0985ad669660b97d9d6954fd1d5f46ca1b3cef8a2b",
+      "bytes": 420,
+      "scope": "Retained production-policy candidate source; not a live deployment claim."
+    },
+    "worker-reference/review-install-admission.mjs.txt": {
+      "sha256": "e1a6b72198701086ceec60ba75cf4cfbb344ee883e6fb0522a36de83180a2578",
+      "bytes": 3106,
+      "scope": "Retained production-policy candidate source; not a live deployment claim."
+    },
+    "worker-reference/review-lease-state.mjs.txt": {
+      "sha256": "07d9e2293f79b68042a3a867f6563b2ec9486f5e8380b6ed5634f7c824da971d",
+      "bytes": 2443,
+      "scope": "Retained production-policy candidate source; not a live deployment claim."
+    },
+    "worker-reference/review-policy-worker.mjs.txt": {
+      "sha256": "55d6511ffe1971dfe61c0221d7951b02c6d4c803a151e5e83c342beb90e1e91d",
+      "bytes": 19717,
+      "scope": "Retained production-policy candidate source; not a live deployment claim."
+    },
+    "worker-reference/review-qa-window-wrapper.mjs.txt": {
+      "sha256": "b8c81e4c65c6e2325018ee2c59d723214be0863a3fd6bb1771cfcf5aaa4a3363",
+      "bytes": 1288,
+      "scope": "Archived scoped QA wrapper; separate from the reviewed builds."
+    },
+    "worker-reference/review-request-budget.mjs.txt": {
+      "sha256": "1fa2953a24982276bda5cdd1ac5538fcdca1d90f0193147ad6efb7e6fa19b1ae",
+      "bytes": 1063,
+      "scope": "Retained production-policy candidate source; not a live deployment claim."
+    },
+    "worker-reference/review-room-router.mjs.txt": {
+      "sha256": "f644b849b850ded291e0e6a601a3ac22f33fd04723364fe12e088ed8a23b9dd4",
+      "bytes": 14309,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    },
+    "worker-reference/review-websocket-relay.mjs.txt": {
+      "sha256": "2fbd598ca266cdc3a8b6ef41073304f8669faa22b61666bf73af1cc02dd145ae",
+      "bytes": 12623,
+      "scope": "Retained shared Worker or client reference source; not a live deployment claim."
+    }
+  },
+  "redactionOperationsByClass": {
+    "url": 12,
+    "private_domain": 0,
+    "email": 0,
+    "absolute_path": 0,
+    "uuid": 0,
+    "large_hex": 0,
+    "jwt_literal": 0,
+    "long_literal": 0,
+    "distinctive_service": 0,
+    "source_filename_alias": 27,
+    "config_scope": 5,
+    "config_vars": 1
+  }
+}

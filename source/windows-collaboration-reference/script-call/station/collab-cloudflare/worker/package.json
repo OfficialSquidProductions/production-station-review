@@ -1,0 +1,7 @@
+{
+  "name": "station-signaling-qa",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev":"wrangler dev --local --ip 127.0.0.1"},
+  "devDependencies": {"wrangler":"4.170.0"}
+}

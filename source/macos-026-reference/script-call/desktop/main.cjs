@@ -1,0 +1,406 @@
+'use strict';
+const {app,BrowserWindow,WebContentsView,ipcMain,dialog,protocol,net,Menu,clipboard,shell,nativeImage}=require('electron');
+const fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url');
+const {Store}=require('../core/store.cjs'),D=require('../core/domain.cjs'),A=require('../core/archive.cjs'),{renderSheet}=require('../core/sheet.cjs'),{headingFont}=require('./fonts.cjs');
+const {startDesk}=require('../station/desk-runtime.cjs'),Link=require('../station/linked-project.cjs');
+const {isDeepStrictEqual:equal}=require('node:util');
+const {Diagnostics}=require('./diagnostics.cjs'),{openDraft}=require('./report-delivery.cjs');
+const {CallSheetEmail}=require('./call-sheet-email.cjs');
+const CalendarMoves=require('../web/calendar-moves.js'),TimeDisplay=require('../web/time-display.js');
+const WeatherState=require('../web/weather-state.js'),Forecast=require('../core/weather.cjs');
+const forecastRequests=new Map();
+const ROOT=path.resolve(__dirname,'..');
+const DESK_WEB=app.isPackaged?path.join(process.resourcesPath,'desk','web'):path.resolve(ROOT,'../desk/web');
+let win,callView,desk,activeLink,font,logo,store,issueBusy=false,navBusy=false,sidebarWidth=212;
+let placementReview,placementBusy=false;
+const metadata=require('../package.json');
+const release=metadata.stationPublicRelease===true;
+const product='Production Station';
+let spark,updatePolling,installing=false,retryInstall=false;
+const inactiveUpdates={enabled:false,status:'disabled',reason:'Production Station is a local test build.',automatic:false};
+protocol.registerSchemesAsPrivileged(['callsheet','production-station'].map(scheme=>({
+ scheme,privileges:{standard:true,secure:true,supportFetchAPI:true,allowServiceWorkers:false,stream:true}
+})));
+app.setName(product);
+// The test bundle uses one fixed application-owned profile. A dedicated
+// package-time QA bundle uses its own ID and equally isolated profile.
+const qa=metadata.stationQA===true;
+const profile=path.join(app.getPath('appData'),qa?'Production Station QA '+app.getVersion():'Production Station');
+fs.mkdirSync(profile,{recursive:true,mode:0o700});
+app.setPath('userData',profile);
+app.setAppLogsPath(path.join(profile,'logs'));
+app.setPath('crashDumps',path.join(profile,'crash-dumps'));
+const primaryInstance=app.requestSingleInstanceLock();if(!primaryInstance)app.quit();
+const diagnostics=new Diagnostics({directory:path.join(profile,'diagnostics'),version:app.getVersion(),notify:state=>{if(win&&!win.isDestroyed())callView?.webContents.send('diagnostic-status',state);}});
+if(primaryInstance){
+ diagnostics.safe(()=>diagnostics.begin());
+ // Monitoring does not suppress Node's fatal uncaught-exception behavior.
+ process.on('uncaughtExceptionMonitor',error=>diagnostics.capture('main-uncaught-exception',error));
+ process.on('unhandledRejection',error=>diagnostics.capture('main-unhandled-rejection',error));
+ app.on('child-process-gone',(_,details)=>{if(['crashed','oom','abnormal-exit','integrity-failure'].includes(details.reason))diagnostics.capture('utility-crash',undefined,details);});
+}
+app.on('second-instance',()=>{if(win){win.show();win.focus();}});
+const safeName=s=>String(s).replace(/[^a-zA-Z0-9_.-]+/g,'_').slice(0,120)||'CallSheet';
+async function pdf(snapshot,{draftPreview=false}={}){
+ const errors=D.printErrors(snapshot);if(!draftPreview&&errors.length)throw Error(errors.join('\n'));
+ const output=new BrowserWindow({show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+ output.webContents.setWindowOpenHandler(()=>({action:'deny'}));output.webContents.on('will-navigate',e=>e.preventDefault());
+ try{await output.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(renderSheet(snapshot,logo,font?fs.readFileSync(font).toString('base64'):'')));
+  await output.webContents.executeJavaScript('document.fonts.ready.then(()=>true)');
+  return await output.webContents.printToPDF({printBackground:true,preferCSSPageSize:true,displayHeaderFooter:true,headerTemplate:'<span></span>',footerTemplate:`<div style="font-family:Arial;font-size:8px;width:100%;text-align:center;color:#64555e">${safeName(snapshot.day.label)} / ${snapshot.revision?'R'+snapshot.revision.number:'DRAFT'} / <span class="pageNumber"></span> of <span class="totalPages"></span></div>`});
+ }finally{output.destroy();}
+}
+async function saveFile(bytes,defaultPath,filter,beforeWrite){const r=await dialog.showSaveDialog(win,{defaultPath,filters:[filter]});if(r.canceled)return {canceled:true};beforeWrite?.();const target=r.filePath,tmp=target+'.'+D.id()+'.tmp';try{fs.writeFileSync(tmp,bytes,{flag:'wx',mode:0o600});fs.renameSync(tmp,target);}finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}return {path:target};}
+const sheetEmail=new CallSheetEmail({
+ getProject:id=>store.get(id),
+ getRevision:(projectId,revisionId)=>store.revision(projectId,revisionId),
+ printPDF:pdf,
+ savePDF:(bytes,name,beforeWrite)=>saveFile(bytes,name,{name:'PDF document',extensions:['pdf']},beforeWrite),
+ chooseFolder:async()=>{
+  const result=await dialog.showOpenDialog(win,{title:'Export call sheet PNG pages',properties:['openDirectory','createDirectory']});
+  return result.canceled?null:result.filePaths[0];
+ },
+ copy:text=>clipboard.writeText(text),
+ filename:safeName
+});
+const actions={
+ bootstrap(){return {projects:[linkedSummary()],fontAvailable:!!font,version:app.getVersion(),dataDirectory:store.dir,updates:inactiveUpdates,diagnostics:diagnostics.status(),station:true};},
+ diagnosticStatus:()=>diagnostics.status(),diagnosticDismiss:()=>diagnostics.dismiss(),
+ diagnosticCapture:a=>{if(['renderer-error','renderer-unhandled-rejection'].includes(a.kind))diagnostics.capture(a.kind,a.error);return {recorded:true};},
+ reportPreview:a=>diagnostics.preview(a),
+ reportCopy:a=>{clipboard.writeText(diagnostics.draft(a.id).text);return {copied:true};},
+ reportExport:a=>saveFile(Buffer.from(diagnostics.draft(a.id).text),'Script-Call-Bug-Report.txt',{name:'Reviewed bug report',extensions:['txt']}),
+ reportMail:a=>openDraft(diagnostics.draft(a.id),{app,shell}),
+ emailReview:a=>sheetEmail.review(a.projectId,a.dayId),
+ emailCancel:a=>sheetEmail.cancel(a.token),
+ emailCopy:a=>sheetEmail.copyReview(a.token,a.part),
+ emailExport:a=>sheetEmail.export(a.token,a.format),
+ emailOpen:a=>sheetEmail.open(a.token,a.format),
+ updateStatus:()=>inactiveUpdates,
+ async chooseCompanyImage(a){store.get(a.projectId);const selected=await dialog.showOpenDialog(win,{properties:['openFile'],filters:[{name:'Company header image (PNG or JPEG)',extensions:['png','jpg','jpeg']}]});if(selected.canceled)return {canceled:true};const imageTools=require('../core/company-image.cjs'),fd=fs.openSync(selected.filePaths[0],'r');let bytes;try{const stat=fs.fstatSync(fd);if(!stat.isFile()||stat.size>imageTools.MAX_INPUT)throw Error('Choose a regular PNG or JPEG file under 5 MB.');bytes=Buffer.alloc(stat.size);let n=0;while(n<bytes.length){const count=fs.readSync(fd,bytes,n,bytes.length-n,null);if(!count)throw Error('Image changed while reading.');n+=count;}}finally{fs.closeSync(fd);}imageTools.inspectInput(bytes);let image=nativeImage.createFromBuffer(bytes);if(image.isEmpty())throw Error('This image could not be decoded; choose a valid PNG or JPEG.');const size=image.getSize(),scale=Math.min(1,imageTools.MAX_SIDE/size.width,imageTools.MAX_SIDE/size.height);if(scale<1)image=image.resize({width:Math.max(1,Math.round(size.width*scale)),height:Math.max(1,Math.round(size.height*scale)),quality:'best'});let encoded=image.toPNG();while(encoded.length>imageTools.MAX_PNG&&Math.max(image.getSize().width,image.getSize().height)>128){const size=image.getSize();image=image.resize({width:Math.max(1,Math.floor(size.width*.75)),height:Math.max(1,Math.floor(size.height*.75)),quality:'best'});encoded=image.toPNG();}return {image:imageTools.encode(encoded,path.basename(selected.filePaths[0]))};},
+ list:()=>[linkedSummary()],get:a=>store.get(a.id),
+ save:a=>{const current=store.get(a.project.id);return store.save(Link.userSave(current.project,a.project),a.version);},
+ reviewScenePlacement,commitScenePlacement,
+ layoutPresets:()=>store.layoutPresets(),saveLayoutPreset:a=>store.saveLayoutPreset(a),
+ recordChange:a=>{if(issueBusy)throw Error('Finish issuing before changing deleted records.');const project=store.get(a.projectId).project;
+  const {entity,id}=a.command;
+  if (['people','locations','scenes'].includes(entity)&&project[entity].some(record=>record.id===id&&record.sourceId===record.id)) throw Error('Manage shared records in Production Desk.');
+  return store.changeRecord(a.projectId,a.version,a.command);},
+ async resolveLocationCoordinates(a){
+  const maps=require('../web/location-maps.js'),records=require('../web/record-recovery.js');
+  const {places}=require('../web/production-details.js'),kind=a.kind??'shoot';
+  if(!Object.hasOwn(places,kind))throw Error('Choose a location map.');
+  const fields=places[kind];
+  const activeLocation=project=>project.locations.find(loc=>loc.id===a.locationId&&!records.deleted(project,'locations',loc.id));
+  const loc=activeLocation(store.get(a.projectId).project);
+  if(!loc||loc[fields.link]!==a.url)throw Error('Location changed before lookup.');
+  const expected=maps.capture(loc,fields);
+  const found=await require('../core/map-coordinates.cjs').resolve(a.url);
+  const current=activeLocation(store.get(a.projectId).project);
+  if(!current||!equal(maps.capture(current,fields),expected))throw Error('Location changed during lookup.');
+  return found;
+ },
+ async openLocationMap(a){if(!['shoot','parking','basecamp','hospital'].includes(a.kind))throw Error('Choose a location map.');const loc=store.get(a.projectId).project.locations.find(l=>l.id===a.locationId);if(!loc||require('../web/record-recovery.js').deleted(store.get(a.projectId).project,'locations',loc.id))throw Error('Location no longer exists or is deleted.');const fields=require('../web/production-details.js').places[a.kind];const url=require('../web/location-maps.js').openURL(loc[fields.link],loc[fields.address]||'');await shell.openExternal(url);return {opened:true};},
+ async preview(a){
+  const state=store.get(a.projectId),day=state.project.days.find(d=>d.id===a.dayId);
+  if(!day)throw Error('Day not found.');
+  const issued=day.lockedRevisionId?store.revision(a.projectId,day.lockedRevisionId):null;
+  const r=issued?.snapshot||D.resolve(state.project,a.dayId);
+  const result={display:{generalCall:r.values.generalCall,location:r.location?.name||'Required',zone:r.values.zone},
+   review:D.review(state.project,a.dayId),solar:r.solar,lunch:r.lunch};
+  if(a.pages)result.pdf=issued?.pdf||await pdf(r,{draftPreview:true});
+  else result.html=renderSheet(r,logo,font?fs.readFileSync(font).toString('base64'):'');
+  return result;
+ },
+ recovery:a=>{D.guard(a.project);const raw=JSON.stringify({format:'callsheet-recovery',schema:1,project:a.project},null,2);if(Buffer.byteLength(raw)>10*1024*1024)throw Error('Recovery copy exceeds 10 MB.');return saveFile(Buffer.from(raw),'CallSheet-Recovery.json',{name:'Unsaved recovery data',extensions:['json']});},
+ review:a=>D.review(store.get(a.projectId).project,a.dayId),
+ async issue(a){
+  if(issueBusy)throw Error('An issue is already rendering.');issueBusy=true;try{
+   const state=store.get(a.projectId);if(state.version!==a.version)throw Error('Save and review the latest changes first.');const review=D.review(state.project,a.dayId);if(review.errors.length)throw Error(review.errors.join('\n'));if(review.warnings.length&&!a.acknowledgeWarnings)throw Error('Review and acknowledge the remaining warnings.');
+   const day=state.project.days.find(d=>d.id===a.dayId);if(day.lockedRevisionId)throw Error('Create a new draft first.');
+   const r=D.resolve(state.project,a.dayId),number=1+Math.max(0,...state.revisions.filter(r=>r.dayId===a.dayId).map(r=>r.number));r.revision={id:D.id(),number,issued:new Date().toISOString()};
+   const bytes=await pdf(r);return store.issue(a.projectId,a.dayId,a.version,r,bytes);
+  }finally{issueBusy=false;}
+ },
+ revision:a=>{const r=store.revision(a.projectId,a.revisionId);return {id:r.id,number:r.number,issued:r.issued,hash:r.hash,html:renderSheet(r.snapshot,logo,font?fs.readFileSync(font).toString('base64'):'')};},
+ async exportPDF(a){const s=store.get(a.projectId),day=s.project.days.find(d=>d.id===a.dayId);const rev=a.revisionId||day?.lockedRevisionId;const r=rev?store.revision(a.projectId,rev):null;const bytes=r?r.pdf:await pdf(D.resolve(s.project,a.dayId));return saveFile(bytes,safeName(s.project.title+'_'+(r?.snapshot.day||day).label+'_'+(r?'R'+r.number:'DRAFT'))+'.pdf',{name:'PDF document',extensions:['pdf']});},
+ exportProject:a=>saveFile(A.exportArchive(store,a.projectId),safeName(store.get(a.projectId).project.title)+'.callsheet',{name:'Call Sheet project',extensions:['callsheet']}),
+ backup:()=>({path:store.backup()}),
+ async forecast(a){
+  const state=store.get(a.projectId),r=D.resolve(state.project,a.dayId);
+  if(r.day.lockedRevisionId)throw Error('Create a draft before refreshing weather.');
+  const key=WeatherState.key(r.day,r.location,r.values.zone);
+  if(a.context!==key)throw Error('The shooting date or location changed.');
+  if(WeatherState.manual(r.weather)&&a.replaceManual!==true)throw Error('Manual weather is active.');
+  const lookup=JSON.stringify([a.projectId,a.dayId,key,!!a.force]);
+  if(!forecastRequests.has(lookup)){
+   const request=Forecast.forecast(r,{consent:true,force:a.force===true}).finally(()=>forecastRequests.delete(lookup));
+   forecastRequests.set(lookup,request);
+  }
+  return forecastRequests.get(lookup);
+ }
+};
+function linkedSummary() {
+ const active=store.get(activeLink);
+ return {id:active.project.id,title:active.project.title,version:active.version,demo:active.project.demo};
+}
+function fromFrame(event,contents) {
+ return contents&&event.sender===contents&&event.senderFrame===contents.mainFrame;
+}
+function protect(contents) {
+ contents.setWindowOpenHandler(()=>({action:'deny'}));
+ contents.on('will-navigate',event=>event.preventDefault());
+ contents.on('will-frame-navigate',(event,details)=>{if(details?.isMainFrame)event.preventDefault();});
+ contents.on('will-attach-webview',event=>event.preventDefault());
+}
+function layoutCall() {
+ if (!callView) return;
+ const [width,height]=win.getContentSize();
+ callView.setBounds({x:sidebarWidth,y:0,width:Math.max(1,width-sidebarWidth),height});
+}
+function setSidebarWidth(width) {
+ if (Number.isInteger(width)&&width>=120&&width<=350) {sidebarWidth=width;layoutCall();}
+}
+async function leaveCall() {
+ if (!callView?.getVisible()) return;
+ if (issueBusy||sheetEmail.busy||placementBusy) throw Error('Finish the call sheet action before switching views.');
+ if (!await callView.webContents.executeJavaScript('window.StationCall.flushAndLeave()')) {
+  throw Error('Close the open Script Call dialog or finish saving before switching views.');
+ }
+}
+function resumeCall() {
+ return callView?.getVisible() ? callView.webContents.executeJavaScript('window.StationCall.resume()').catch(()=>{}) : undefined;
+}
+function bindCallAvailabilityShortcuts(contents) {
+ contents.on('before-input-event',(event,input)=>{
+  if(input.type!=='keyDown'||input.key.toLowerCase()!=='z'||!input.meta||input.alt||input.control)return;
+  event.preventDefault();
+  const action=input.shift?'redo':'undo';
+  contents.executeJavaScript(`window.StationCall?.availabilityShortcut(${JSON.stringify(action)})===true`).catch(()=>false)
+   .then(handled=>{if(!handled&&!contents.isDestroyed())contents[action]();});
+ });
+}
+async function navigate(options) {
+ if (navBusy||placementBusy) throw Error('Finish the current action before opening another view.');
+ const {view,projectId,scenarioId,dayId,width,theme}=options;
+ const views=['daily','production','layout','revisions','settings'];
+ if (view!=='planning'&&!views.includes(view)) throw Error('Unknown view.');
+ navBusy=true;
+ try {
+  await leaveCall();
+  placementReview=undefined;
+  if (view==='planning') {callView?.setVisible(false);return;}
+  if (![projectId,scenarioId].every(value=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value))) throw Error('Choose a saved production and scenario.');
+  const incoming=Link.projectSource(desk.read(projectId),scenarioId,desk.schedule);
+  if (dayId&&!incoming.days.some(day=>day.id===dayId)) throw Error('That shooting day no longer exists.');
+  const exists=store.list().some(item=>item.id===incoming.id);
+  if (exists) {
+   const before=store.get(incoming.id), next=Link.reconcile(before.project,incoming);
+   if (!equal(before.project,next)) store.save(next,before.version);
+  } else store.create(incoming);
+  const previous=activeLink;
+  activeLink=incoming.id;
+  try {
+   if (!callView) {
+    callView=new WebContentsView({webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,spellcheck:false}});
+    callView.setVisible(false);
+    win.contentView.addChildView(callView);
+    protect(callView.webContents);
+    bindCallAvailabilityShortcuts(callView.webContents);
+    await callView.webContents.loadURL('callsheet://app/index.html');
+   }
+   await callView.webContents.executeJavaScript('window.StationCall.open('+JSON.stringify({view,dayId,theme:theme==='dark'?'dark':'light'})+')');
+  } catch (error) {
+   activeLink=previous;
+   const failed=callView;
+   callView=undefined;
+   if (failed) {win.contentView.removeChildView(failed);failed.webContents.close();}
+   throw error;
+  }
+  setSidebarWidth(width);
+  layoutCall();
+  callView.setVisible(true);
+  callView.webContents.focus();
+ } catch (error) {
+  await resumeCall();
+  throw error;
+ } finally {navBusy=false;}
+}
+function planningCalendarReview({projectId,scenarioId,move}) {
+ if (![projectId,scenarioId].every(value=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value))) throw Error('Choose the active schedule.');
+ const incoming=Link.projectSource(desk.read(projectId),scenarioId,desk.schedule);
+ const saved=store.list().some(item=>item.id===incoming.id)?store.get(incoming.id).project:null;
+ if (!move) return Link.scheduleStatus(saved,incoming);
+ const project=Link.reconcile(saved,incoming);
+ const source=project.days.find(day=>day.sourceId===move.key);
+ if (!source) throw Error('The source shooting day was removed.');
+ const command=move.kind==='scene'?{
+  kind:'scene',id:source.id,targetId:project.days.find(day=>day.sourceId===move.target)?.id,
+  rowId:source.schedule.find(row=>row.type==='scene'&&row.sourceId===move.scene)?.id
+ }:{kind:'date',id:source.id,date:move.target};
+ // The original planner refuses edits on issued days. Review the candidate
+ // schedule on its private projection, and let reconciliation open a revision draft.
+ if (move.kind==='scene') for (const day of project.days) day.lockedRevisionId=null;
+ const {conflicts,unknown}=CalendarMoves.plan(project,command);
+ return {conflicts,unknown};
+}
+
+function reviewScenePlacement({projectId,dayId,sceneId,version}){
+ if(navBusy||placementBusy||issueBusy||sheetEmail.busy||!callView?.getVisible())throw Error('Finish the current action and return to Daily Sheet.');
+ placementReview=undefined;
+ const state=store.get(projectId);
+ if(state.version!==version)throw Error('The call sheet changed. Reopen Daily Sheet to review the current schedule.');
+ const {projectId:deskId,scenarioId}=state.project.stationLink;
+ const saved=desk.read(deskId),candidate=D.clone(saved);
+ const placement=desk.schedule.sceneDayPlacement(candidate,scenarioId,sceneId,dayId);
+ const day=state.project.days.find(day=>day.id===dayId);
+ if(!day||day.lockedRevisionId)throw Error('Open a draft for the selected day before placing a scene.');
+ if(placement.from&&!desk.schedule.validShootingDate(day.date))throw Error('Set this shooting day’s date before moving a scheduled scene.');
+ desk.schedule.placeStrip(placement.scenario,sceneId,placement.target);
+ const draft=Link.reconcile(state.project,Link.projectSource(candidate,scenarioId,desk.schedule));
+ const target=draft.days.find(day=>day.id===dayId),row=target.schedule.find(row=>row.type==='scene'&&row.sceneId===sceneId);
+ if(!row)throw Error('The scene placement could not be reviewed.');
+ const {scene,conflicts,unknown}=CalendarMoves.assess(draft,target,row);
+ const stripConflicts=desk.schedule.unavailableElements(saved,[sceneId],target.date).map(name=>name+' is unavailable on '+target.date+'.');
+ const origin=state.project.days.find(day=>day.id===placement.from);
+ const token=D.id();
+ placementReview={token,projectId,version,hash:D.hash(saved),
+  command:{projectId:deskId,scenarioId,sceneId,dayId,expectedFrom:placement.from}};
+ return {token,scene:CalendarMoves.sceneLabel(scene),target:CalendarMoves.dayLabel(target),
+  from:origin?CalendarMoves.dayLabel(origin):null,issuedSource:!!origin?.lockedRevisionId,
+  conflicts:[...new Set([...stripConflicts,...conflicts])],unknown};
+}
+async function commitScenePlacement({projectId,token}){
+ if(placementBusy||navBusy||issueBusy||sheetEmail.busy||!callView?.getVisible())throw Error('Finish the current action and return to Daily Sheet.');
+ const review=placementReview;
+ if(!review||review.projectId!==projectId||token!==review.token)throw Error('Review the scene placement again.');
+ placementReview=undefined;
+ const state=store.get(projectId),cmd=review.command;
+ if(state.version!==review.version||D.hash(desk.read(cmd.projectId))!==review.hash)throw Error('The schedule changed during review. Select the scene again.');
+ placementBusy=true;
+ try{
+  const committed=await win.webContents.executeJavaScript('window.slateDesktop.placeCallSheetScene('+JSON.stringify(cmd)+')');
+  if(!committed)throw Error('The scene placement was not saved to the shooting schedule.');
+  const incoming=Link.projectSource(desk.read(cmd.projectId),cmd.scenarioId,desk.schedule);
+  if(!incoming.days.find(day=>day.id===cmd.dayId)?.schedule.some(row=>row.type==='scene'&&row.sceneId===cmd.sceneId))
+   throw Error('The scene placement was not saved to the shooting schedule.');
+  const updated=Link.reconcile(state.project,incoming);
+  return store.save(updated,state.version);
+ }finally{placementBusy=false;}
+}
+
+function authorizeLinked(action,args) {
+ if (!args||typeof args!=='object'||!activeLink) throw Error('Open a shared production first.');
+ const id = args.projectId ?? args.project?.id ?? (action==='get' ? args.id : activeLink);
+ if (id!==activeLink) throw Error('This call sheet belongs to a different production.');
+}
+app.whenReady().then(async()=>{
+ if (!primaryInstance) return;
+ store=new Store(path.join(profile,'call-sheets'));store.backup();
+ font=headingFont();
+ logo='data:image/png;base64,'+fs.readFileSync(path.join(ROOT,'web/assets/SP_PURPLE.png')).toString('base64');
+ desk=await startDesk({protocol,profile,packaged:app.isPackaged,bundledPython:release});
+ protocol.handle('callsheet',request=>{
+  const url=new URL(request.url), relative=url.pathname.slice(1)||'index.html';
+  if (url.hostname!=='app'||request.method!=='GET'||!/^[-\w./]+$/.test(relative)||relative.split('/').some(x=>x.startsWith('.'))) return new Response('Not found',{status:404});
+  if (relative==='fonts/heading.otf') return font?net.fetch(pathToFileURL(font).href):new Response('',{status:404});
+  if (['station-calendar.js','station-calendar.css','station-time-display.js','station-dialog.js','vendor/pdfjs/legacy/build/pdf.min.mjs','vendor/pdfjs/legacy/build/pdf.worker.min.mjs'].includes(relative)) {
+   return net.fetch(pathToFileURL(path.join(DESK_WEB,relative)).href);
+  }
+  return net.fetch(pathToFileURL(path.join(ROOT,'web',relative)).href);
+ });
+ win=new BrowserWindow({width:1460,height:960,minWidth:1050,minHeight:690,title:product,
+  show:!qa||process.env.STATION_QA_BACKGROUND!=='1',backgroundColor:'#a11334',webPreferences:{preload:path.join(ROOT,'station','desk-preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,spellcheck:false}});
+ protect(win.webContents);
+ win.webContents.session.webRequest.onBeforeRequest((details,callback)=>{
+  callback({cancel:/^https?:/.test(details.url)});
+ });
+ win.webContents.session.on('will-download',(event,item,contents)=>{
+  if (contents!==win.webContents||!/^production-station:\/\/desk\/api\/download\/[a-f0-9]{32}$/.test(item.getURL())) event.preventDefault();
+ });
+ ipcMain.handle('station:navigate',(event,options)=>{
+  if (!fromFrame(event,win.webContents)||!options||typeof options!=='object') throw Error('Unsupported request.');
+  return navigate(options);
+ });
+ ipcMain.handle('station:calendar-review',(event,options)=>{
+  if (!fromFrame(event,win.webContents)||callView?.getVisible()||!options||typeof options!=='object') throw Error('Open the planning schedule first.');
+  return planningCalendarReview(options);
+ });
+ ipcMain.handle('station:time-display',(event,options)=>{
+  if (!fromFrame(event,win.webContents)||callView?.getVisible()||!options||typeof options!=='object') throw Error('Open planning first.');
+  const {projectId,scenarioId}=options,source=desk.read(projectId);
+  if(!source.stripboards.some(scenario=>scenario.id===scenarioId))throw Error('Choose the active schedule.');
+  const id=Link.linkedId(projectId,scenarioId);
+  if(!store.list().some(project=>project.id===id))return '24';
+  const {project}=store.get(id);
+  return TimeDisplay.mode(project,project.days[0]);
+ });
+ ipcMain.on('station:resize',(event,width)=>{if(fromFrame(event,win.webContents))setSidebarWidth(width);});
+ ipcMain.handle('station:print',async event=>{
+  if (!fromFrame(event,win.webContents)||callView?.getVisible()) throw Error('Open the planning report first.');
+  const bytes=await win.webContents.printToPDF({printBackground:true});
+  return saveFile(bytes,product+' Report.pdf',{name:'PDF document',extensions:['pdf']});
+ });
+ ipcMain.handle('callsheet',async(event,action,args)=>{
+  if (!fromFrame(event,callView?.webContents)||!Object.hasOwn(actions,action)) throw Error('Unsupported request.');
+  authorizeLinked(action,args);
+  if(placementBusy&&['save','issue','recordChange'].includes(action))throw Error('Finish placing the scene before saving changes.');
+  try {return await actions[action](args);}
+  catch(error) {
+   if (!action.startsWith('report')&&!action.startsWith('diagnostic')&&!action.startsWith('email')&&
+       (error?.code||error instanceof TypeError||error instanceof RangeError||error instanceof ReferenceError||error instanceof SyntaxError)) diagnostics.capture('operation-failure',error);
+   throw error;
+  }
+ });
+ win.on('resize',layoutCall);
+ let closing=false,allowClose=false;
+ win.on('close',event=>{
+  if (allowClose) return;
+  event.preventDefault();
+  if (closing) return;
+  closing=true;
+  (async()=>{
+   await leaveCall();
+   const ready=await win.webContents.executeJavaScript('window.slateDesktop ? window.slateDesktop.prepareForUpdate() : true');
+   if (!ready) throw Error('Finish the open planning dialog or retry saving.');
+   allowClose=true;win.close();
+  })().catch(async error=>{await resumeCall();await dialog.showMessageBox(win,{type:'warning',message:error.message});}).finally(()=>{closing=false;});
+ });
+ win.on('closed',()=>{if(callView&&!callView.webContents.isDestroyed())callView.webContents.close();});
+ await win.loadURL('production-station://desk/');
+ const menu=Menu.buildFromTemplate([{role:'appMenu'},{role:'editMenu'},{role:'windowMenu'}]);
+ if(release && app.isPackaged){
+  const {MenuItem}=require('electron');
+  const checkItem=new MenuItem({label:'Check for Updates…',click:()=>{
+   if(!spark)return;
+   if(spark.hasPending()){retryInstall=false;void finishInstall();}else spark.check();
+  }});
+  menu.items[0].submenu.insert(1,checkItem);
+  Menu.setApplicationMenu(menu);
+  try {
+   spark=require(path.join(process.resourcesPath,'..','Frameworks','StationSparkle.node'));
+   spark.start();
+   updatePolling=setInterval(()=>{
+    const pending=spark.hasPending();
+    checkItem.label=pending?'Continue Installing Update…':'Check for Updates…';
+    if(pending&&!retryInstall)void finishInstall();
+   },350).unref();
+  }catch(error){checkItem.enabled=false;diagnostics.capture('sparkle-startup',error);console.error('Sparkle unavailable:',error.message);}
+ }else Menu.setApplicationMenu(menu);
+}).catch(error=>{diagnostics.capture('startup-failure',error);dialog.showErrorBox(product+' could not start',error.message);app.quit();});
+async function finishInstall(){
+ if(installing||!spark?.hasPending()||!win||win.isDestroyed())return;
+ installing=true;
+ try{
+  await leaveCall();
+  const ready=await win.webContents.executeJavaScript('window.slateDesktop ? window.slateDesktop.prepareForUpdate() : false');
+  if(!ready)throw Error('Finish the open planning dialog or retry saving.');
+  spark.install();
+ }catch(error){
+  retryInstall=true;
+  await resumeCall();
+  await dialog.showMessageBox(win,{type:'warning',message:'Save your changes before installing the update',detail:error.message+' Then choose Production Station → Continue Installing Update….'});
+ }finally{installing=false;}
+}
+app.on('window-all-closed',()=>app.quit());
+app.on('will-quit',()=>{clearInterval(updatePolling);sheetEmail.close();desk?.stop();if(store)store.close();if(primaryInstance)diagnostics.clean();});

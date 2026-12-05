@@ -1,0 +1,19 @@
+lineage	category	excluded_tracked_paths
+desktop-collaboration-candidate	binaries, artwork, fonts, platform runtimes and non-reviewed formats	8
+desktop-collaboration-candidate	brand artwork	1
+desktop-collaboration-candidate	scenario and project fixture payloads, including named fictional examples	6
+desktop-collaboration-candidate	vendored distributions, bundled renderer runtime and non-source dependency assets	192
+macos-026-reference	binaries, artwork, fonts, platform runtimes and non-reviewed formats	7
+macos-026-reference	brand artwork	1
+macos-026-reference	scenario and project fixture payloads, including named fictional examples	6
+macos-026-reference	vendored distributions, bundled renderer runtime and non-source dependency assets	190
+windows-026-reference	binaries, artwork, fonts, platform runtimes and non-reviewed formats	8
+windows-026-reference	brand artwork	1
+windows-026-reference	scenario and project fixture payloads, including named fictional examples	6
+windows-026-reference	signing keys, trust anchors and certificate files	1
+windows-026-reference	vendored distributions, bundled renderer runtime and non-source dependency assets	190
+windows-collaboration-reference	binaries, artwork, fonts, platform runtimes and non-reviewed formats	8
+windows-collaboration-reference	brand artwork	1
+windows-collaboration-reference	scenario and project fixture payloads, including named fictional examples	6
+windows-collaboration-reference	signing keys, trust anchors and certificate files	1
+windows-collaboration-reference	vendored distributions, bundled renderer runtime and non-source dependency assets	192

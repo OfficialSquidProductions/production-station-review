@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "review-hosted-qa-example",
+  "main": "review-qa-two-room-build.mjs",
+  "compatibility_date": "2026-11-13",
+  "workers_dev": false,
+  "preview_urls": false,
+  "logpush": false,
+  "observability": {
+    "enabled": false
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RENDEZVOUS",
+        "class_name": "Rendezvous"
+      }
+    ]
+  },
+  "vars": {
+    "STATION_CANARY_ENABLED": "0",
+    "STATION_BETA_ENABLED": "1",
+    "STATION_BETA_AUDIENCE": "https://redacted.invalid",
+    "STATION_IN_APP_ENROLLMENT": "1",
+    "STATION_ACTIVE_GRANT_RENEWAL": "1",
+    "STATION_RELAY_ENABLED": "1",
+    "STATION_DAILY_REQUESTS": "2500",
+    "STATION_DAILY_RELAY_ATTEMPTS": "12",
+    "STATION_DAILY_INSTALL_CHALLENGES": "8",
+    "STATION_DAILY_INSTALL_ADMISSIONS": "4"
+  }
+}

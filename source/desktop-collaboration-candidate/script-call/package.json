@@ -1,0 +1,82 @@
+{
+  "name": "callsheet-local-prototype",
+  "productName": "Script Call",
+  "version": "0.3.25",
+  "private": true,
+  "description": "Script Call \u2014 local-first call sheets by Squid Productions",
+  "author": "Squid Productions",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "test:desktop": "node tests/desktop.cjs",
+    "build:mac": "python3 tools/package_mac.py",
+    "build:win": "electron-builder --win nsis --publish never",
+    "test:gcasper": "node tests/gcasper.cjs",
+    "test:updates": "node --test tests/updates.test.cjs",
+    "test:import": "node tests/productiondesk-desktop.cjs",
+    "release:prepare": "node tools/prepare_release.cjs",
+    "release:publish": "node tools/publish_release.cjs",
+    "build:release:mac": "electron-builder --mac zip dmg --publish never",
+    "build:reporter-preview": "python3 tools/package_mac.py --out \"build/reporter-preview/Script Call.app\"",
+    "test:reporter": "node tests/reporter-desktop.cjs",
+    "test:days": "node tests/shooting-days-desktop.cjs",
+    "test:availability": "node tests/availability-desktop.cjs"
+  },
+  "dependencies": {
+    "fflate": "0.8.3",
+    "suncalc": "1.9.0",
+    "electron-updater": "6.8.9"
+  },
+  "devDependencies": {
+    "electron": "44.9.1",
+    "electron-builder": "26.15.3",
+    "playwright": "1.62.1"
+  },
+  "build": {
+    "appId": "org.squidproductions.callsheet.prototype",
+    "productName": "Script Call",
+    "directories": {
+      "output": "build/release"
+    },
+    "files": [
+      "desktop/**",
+      "core/**",
+      "web/**",
+      "package.json",
+      "THIRD_PARTY_NOTICES.md",
+      "licenses/**",
+      "LICENSE"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "web/assets/icon.ico",
+      "verifyUpdateCodeSignature": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": null,
+    "mac": {
+      "target": [
+        "zip",
+        "dmg"
+      ],
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": true,
+      "entitlements": "desktop/entitlements.mac.plist",
+      "entitlementsInherit": "desktop/entitlements.mac.plist"
+    },
+    "artifactName": "Script-Call-${version}-${os}-${arch}.${ext}"
+  },
+  "license": "MIT",
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10",
+    "tar": "8.0.5"
+  }
+}

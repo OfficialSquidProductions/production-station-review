@@ -1,0 +1,12 @@
+.station-date-field { min-width: 0; }
+.station-date-format { color: var(--muted); }
+.station-picker-toggle { margin: 4px 0 4px 8px; padding: 4px 8px; font-size: 11px; }
+.station-field-calendar[hidden] { display: none; }
+.station-picker-nav { display: flex; align-items: center; justify-content: space-between; margin: 10px 0; }
+.station-picker-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.station-picker-grid > b { text-align: center; color: var(--muted); font-size: 11px; padding-block: 3px; }
+.station-picker-grid button { padding: 5px 0; font-size: 12px; }
+.station-picker-grid button.calendar-weekend { background: var(--surface); }
+.station-picker-grid button.outside-month { color: var(--muted); }
+.station-picker-grid button[aria-disabled=true] { color: var(--muted); opacity: .7; cursor: default; }
+.station-picker-grid button[aria-pressed=true] { background: var(--accent-soft, var(--soft)); border-color: #e60026; color: var(--accent-ink); }

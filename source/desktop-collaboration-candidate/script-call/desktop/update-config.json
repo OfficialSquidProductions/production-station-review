@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "channel": "stable",
+  "manifestUrl": "https://github.com/OfficialSquidProductions/script-call-updates/releases/latest/download/stable-{platform}-{arch}.json",
+  "publicKey": "REVIEW_KEY_OMITTED\n",
+  "artifactBaseUrl": "https://github.com/OfficialSquidProductions/script-call-updates/releases/download/",
+  "publisherName": null,
+  "reason": "Signed stable releases by Squid Productions."
+}

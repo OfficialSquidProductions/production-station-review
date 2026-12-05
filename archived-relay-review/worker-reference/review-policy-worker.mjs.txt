@@ -1,0 +1,351 @@
+import {Rendezvous as Base,FIELDS,GUEST,Rejected,check,json,failure,sha,schema,readInput} from './review-room-router.mjs';
+import {DailyBudget,PRODUCTION_LIMITS} from './review-request-budget.mjs';
+import {InstallEnrollment,INSTALL_CHALLENGE_MS,INSTALL_ROLES,MAX_DEVICES} from './review-install-admission.mjs';
+import {ActiveSessionLeases} from './review-lease-state.mjs';
+import device from '../review-proof-format.cjs';
+import limits from '../review-relay-constants.cjs';
+
+const PREFIX='/station/v1/';
+const CLEANUP=new Set(['end','leave','revoke']);
+const ROLE_SET=new Set(['host','guest']);
+const HEX64=/^[a-f0-9]{64}$/;
+const OWNER_ID=/^[A-Za-z0-9_-]{22}$/;
+const CONTROL_MS=60_000;
+const enc=new TextEncoder();
+const INSTALL_OPS=new Set(['install-challenge','install-enroll']);
+const installEnabled=env=>env.STATION_IN_APP_ENROLLMENT==='1';
+
+function budgetLimit(value,max){
+  const number=value===undefined?max:Number(value);
+  if(!Number.isSafeInteger(number)||number<1||number>max)throw Error('Invalid production limits.');
+  return number;
+}
+function authentication(condition){check(condition,403,'This device is not authorized for online collaboration.');}
+function configured(env){
+  return env.STATION_BETA_ENABLED==='1'&&typeof env.STATION_BETA_AUDIENCE==='string'&&
+    env.STATION_BETA_AUDIENCE.length>0&&env.STATION_BETA_AUDIENCE.length<=160&&
+    env.STATION_OWNER_PUBLIC_KEY?.length===87&&env.STATION_GRANT_SECRET?.length===43;
+}
+function roles(value){
+  return Array.isArray(value)&&value.length>=1&&value.length<=2&&
+    new Set(value).size===value.length&&value.every(role=>ROLE_SET.has(role));
+}
+async function signingKey(env){
+  const decoded=device.decode(env.STATION_GRANT_SECRET);
+  if(decoded.length!==32)throw Error('Invalid service grant key.');
+  return crypto.subtle.importKey('raw',decoded,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+}
+async function issue(env,data){
+  const payload=device.encode(enc.encode(JSON.stringify(data)));
+  const signature=await crypto.subtle.sign('HMAC',await signingKey(env),enc.encode('station-service-beta-v1.'+payload));
+  return payload+'.'+device.encode(signature);
+}
+async function verifyIssued(env,value,type,now){
+  const {payload,signature,data}=device.claims(value);
+  authentication(signature.length===32&&await crypto.subtle.verify('HMAC',await signingKey(env),
+    signature,enc.encode('station-service-beta-v1.'+payload)));
+  authentication(data.type===type&&data.audience===env.STATION_BETA_AUDIENCE&&
+    roles(data.roles)&&HEX64.test(data.device)&&Number.isSafeInteger(data.until)&&data.until>now&&
+    typeof data.key==='string'&&await device.digest(data.key)===data.device);
+  return data;
+}
+async function verifyOwner(env,credential,type,now,max){
+  const data=await device.checkCertificate(await device.publicKey(env.STATION_OWNER_PUBLIC_KEY),credential);
+  authentication(data.type===type&&data.audience===env.STATION_BETA_AUDIENCE&&
+    Number.isSafeInteger(data.until)&&data.until>now&&data.until<=now+max);
+  return data;
+}
+async function prove(data,value,env,op,binding,raw,now){
+  const proof=await device.checkProof(await device.publicKey(data.key),value,env.STATION_BETA_AUDIENCE,op,binding,raw,now);
+  return {device:data.device,roles:data.roles,key:data.key,until:data.until,revision:data.revision??0,proof};
+}
+function oneField(body,field){
+  authentication(body&&Object.keys(body).length===1&&typeof body[field]==='string');
+  return body[field];
+}
+
+async function installSource(request,env,now){
+  // Use the Cloudflare-supplied address for admission fairness, never identity.
+  // Local Miniflare has no edge header and uses one shared synthetic source.
+  const local=/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(env.STATION_BETA_AUDIENCE);
+  const address=local?'loopback':request.headers.get('cf-connecting-ip');
+  authentication(typeof address==='string'&&(local||/^[a-f0-9:.]{1,45}$/i.test(address)));
+  const digest=await crypto.subtle.sign('HMAC',await signingKey(env),
+    enc.encode('station-install-source-v1|'+Math.floor(now/device.DAY)+'|'+address.toLowerCase()));
+  return device.encode(digest);
+}
+
+export default {
+  async fetch(request,env){
+    try{
+      check(configured(env),503,'Online collaboration is unavailable.');
+      const url=new URL(request.url), op=url.pathname.slice(PREFIX.length);
+      check(url.origin===env.STATION_BETA_AUDIENCE&&url.pathname===PREFIX+op&&!url.search,404,'Unavailable.');
+      const now=Date.now();
+      let input;
+      if(op==='relay-socket'){
+        check(request.method==='GET'&&request.headers.get('upgrade')?.toLowerCase()==='websocket',404,'Unavailable.');
+        const parts=request.headers.get('sec-websocket-protocol')?.split(',').map(part=>part.trim())||[];
+        authentication(parts.length===4&&parts[0]===limits.PROTOCOL&&
+          parts[1].startsWith('grant.')&&parts[2].startsWith('proof.')&&/^ticket\.[a-f0-9]{64}$/.test(parts[3]));
+        const access=parts[1].slice(6), ticket=parts[3].slice(7);
+        const data=await verifyIssued(env,access,'grant',now);
+        input={...(await prove(data,parts[2].slice(6),env,op,access,ticket,now)),ticketHash:await sha(ticket)};
+      }else{
+        check(request.method==='POST'&&(Object.hasOwn(FIELDS,op)||
+          ['device-enroll','device-grant','device-revoke','service-control'].includes(op)||
+          INSTALL_OPS.has(op)&&installEnabled(env)),404,'Unavailable.');
+        const {raw,body}=await readInput(request,INSTALL_OPS.has(op)?4096:undefined);
+        const signed=request.headers.get('x-station-device-proof');
+        if(op==='install-challenge'){
+          const key=oneField(body,'key');
+          authentication(key.length===87);
+          input=await prove({key,device:await device.digest(key),roles:INSTALL_ROLES,until:now+INSTALL_CHALLENGE_MS},
+            signed,env,op,'',raw,now);
+          input.source=await installSource(request,env,now);
+        }else if(op==='install-enroll'){
+          const challenge=await verifyIssued(env,oneField(body,'challenge'),'install-challenge',now);
+          authentication(OWNER_ID.test(challenge.id)&&challenge.until<=now+INSTALL_CHALLENGE_MS);
+          input=await prove(challenge,signed,env,op,'',raw,now);
+        }else if(op==='device-enroll'){
+          const grant=await verifyOwner(env,oneField(body,'eligibility'),'enroll',now,device.ELIGIBILITY_MS);
+          authentication(OWNER_ID.test(grant.id)&&roles(grant.roles)&&typeof grant.key==='string');
+          grant.device=await device.digest(grant.key);
+          input={...(await prove(grant,signed,env,op,'',raw,now)),eligibility:grant.id};
+        }else if(op==='device-grant'){
+          const grant=await verifyIssued(env,oneField(body,'receipt'),'device',now);
+          input=await prove(grant,signed,env,op,'',raw,now);
+        }else if(op==='device-revoke'){
+          const command=await verifyOwner(env,oneField(body,'authorization'),'revoke',now,300_000);
+          authentication(HEX64.test(command.device));
+          input={device:command.device,until:command.until+device.ELIGIBILITY_MS};
+        }else if(op==='service-control'){
+          const {action,revision,until}=await verifyOwner(env,oneField(body,'authorization'),'service-control',now,CONTROL_MS);
+          authentication(action==='status'||(['pause','resume'].includes(action)&&
+            Number.isSafeInteger(revision)&&revision>=0&&revision<Number.MAX_SAFE_INTEGER));
+          input={action,revision,until};
+        }else{
+          schema(op,body);
+          const access=/^Bearer ([A-Za-z0-9_.-]+)$/.exec(request.headers.get('authorization')||'')?.[1];
+          const secret=request.headers.get('x-station-session')||'';
+          authentication(access&&HEX64.test(secret));
+          const grant=await verifyIssued(env,access,'grant',now);
+          authentication(grant.roles.includes(GUEST.has(op)?'guest':'host'));
+          input={...(await prove(grant,signed,env,op,access+'.'+secret,raw,now)),credential:await sha(secret),body};
+        }
+      }
+      const object=env.RENDEZVOUS.getByName('station-production-beta-v1');
+      try{
+        if(op==='relay-socket')return await object.fetch('https://redacted.invalid/relay-socket',{
+          headers:{upgrade:'websocket','x-station-verified':JSON.stringify(input)}
+        });
+        return await object.fetch('https://redacted.invalid/'+op,{method:'POST',body:JSON.stringify(input)});
+      }catch{return failure();}
+    }catch(error){
+      return error instanceof Rejected?failure(error):json({error:'Authorization or connection setup failed.'},403);
+    }
+  }
+};
+
+export class Rendezvous extends Base {
+  constructor(ctx,env){
+    super(ctx,{STATION_ROOM_LIMIT:String(PRODUCTION_LIMITS.rooms),STATION_RELAY_ENABLED:env.STATION_RELAY_ENABLED});
+    this.env=env;
+    this.daily=new DailyBudget(this.db);
+    this.activeLeases=new ActiveSessionLeases(this.db,this.first.bind(this));
+    this.install=new InstallEnrollment(this.db,this.first.bind(this),this.daily,{
+      challenges:budgetLimit(env.STATION_DAILY_INSTALL_CHALLENGES,PRODUCTION_LIMITS.installChallenges),
+      admissions:budgetLimit(env.STATION_DAILY_INSTALL_ADMISSIONS,PRODUCTION_LIMITS.installAdmissions)
+    });
+    this.requestLimit=budgetLimit(env.STATION_DAILY_REQUESTS,PRODUCTION_LIMITS.requests);
+    this.relayLimit=budgetLimit(env.STATION_DAILY_RELAY_ATTEMPTS,PRODUCTION_LIMITS.relayAttempts);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS station_devices(
+      id TEXT PRIMARY KEY, roles TEXT NOT NULL, until INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS station_eligibility(
+      id TEXT PRIMARY KEY, device TEXT NOT NULL, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS station_proofs(
+      device TEXT NOT NULL, nonce TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY(device,nonce)
+    );
+    CREATE TABLE IF NOT EXISTS station_service(
+      id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revision INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO station_service VALUES(1,0,0);`);
+  }
+  reserveRelayAttempt(now){return this.daily.reserve('relayAttempts',now,this.relayLimit);}
+  prune(now){
+    super.prune(now);
+    this.activeLeases.prune();
+    this.install.prune(now);
+    this.db.exec('DELETE FROM station_eligibility WHERE until<=?',now);
+    this.db.exec('DELETE FROM station_proofs WHERE until<=?',now);
+    this.db.exec('DELETE FROM station_devices WHERE until<=?',now);
+  }
+  registered(id,now){return this.first('SELECT * FROM station_devices WHERE id=? AND revoked=0 AND until>?',id,now);}
+  retire(id,until){
+    this.db.exec(`INSERT INTO station_devices(id,roles,until,revoked) VALUES(?,'[]',?,1)
+      ON CONFLICT(id) DO UPDATE SET revoked=1,until=max(station_devices.until,excluded.until)
+      WHERE revoked=0 OR station_devices.until<excluded.until`,id,until);
+    for(const {id:room} of this.db.exec('SELECT id FROM rooms WHERE admission=?',id)){
+      this.relay.closeRoom(room);
+      this.db.exec('DELETE FROM invites WHERE room=?',room);
+      this.db.exec('DELETE FROM peers WHERE room=?',room);
+      this.db.exec('DELETE FROM rooms WHERE id=?',room);
+    }
+    for(const {id:peer} of this.db.exec('SELECT id FROM peers WHERE admission=?',id)){
+      this.relay.close(peer);
+      this.db.exec('DELETE FROM peers WHERE id=?',peer);
+    }
+  }
+  serviceState(){
+    const {paused,revision}=this.first('SELECT paused,revision FROM station_service WHERE id=1');
+    return {paused:paused===1,revision};
+  }
+  control(input,now){
+    authentication(input.until>now);
+    const state=this.serviceState();
+    if(input.action==='status')return {service:state};
+    check(input.revision===state.revision,409,'The service changed. Read its status again.');
+    const paused=input.action==='pause';
+    if(paused===state.paused)return {service:state,closeSockets:paused};
+    const revision=state.revision+1;
+    this.db.exec('UPDATE station_service SET paused=?,revision=? WHERE id=1',paused?1:0,revision);
+    if(paused){
+      // Commit the pause and invalidate all session material together. Device
+      // enrollment, revocations, proofs and daily budgets are preserved.
+      this.db.exec(`DELETE FROM tickets; DELETE FROM relay_hosts; DELETE FROM relays;
+        DELETE FROM relay_room_budget; DELETE FROM peers; DELETE FROM invites; DELETE FROM rooms;`);
+    }
+    return {service:{paused,revision},closeSockets:true};
+  }
+  closeServiceSockets(){
+    for(const socket of this.ctx.getWebSockets('relay-socket')){
+      if(socket.readyState===1){
+        try{socket.close(1000,'Online collaboration paused.');}catch{}
+      }
+    }
+  }
+  process(op,input,now){
+    if(op==='service-control')return this.control(input,now);
+    if(op==='device-revoke'){this.retire(input.device,input.until);return {};}
+    const state=this.serviceState();
+    check(!state.paused,423,'Online collaboration is paused.');
+    const record=this.registered(input.device,now);
+    if(INSTALL_OPS.has(op)){
+      check(installEnabled(this.env),404,'Unavailable.');
+      authentication(input.until>now&&input.proof.until>now&&
+        !this.first('SELECT 1 FROM station_proofs WHERE device=? AND nonce=?',input.device,input.proof.nonce));
+      authentication(record||!this.first('SELECT 1 FROM station_devices WHERE id=?',input.device));
+      if(op==='install-enroll')authentication(input.revision===state.revision);
+      const result=op==='install-challenge'?
+        this.install.challenge(input,record,now,state,this.env.STATION_BETA_AUDIENCE):
+        this.install.enroll(input,record,now,this.env.STATION_BETA_AUDIENCE);
+      this.db.exec('INSERT INTO station_proofs VALUES(?,?,?)',input.device,input.proof.nonce,input.proof.until);
+      return result;
+    }
+    const installation=this.install.has(input.device);
+    const renewable=installation&&installEnabled(this.env)&&this.env.STATION_ACTIVE_GRANT_RENEWAL==='1';
+    if(installation&&!installEnabled(this.env)&&!CLEANUP.has(op))
+      throw new Rejected(403,'In-app online setup is unavailable.');
+    const enrollment=op==='device-enroll';
+    if(!enrollment&&op!=='device-grant')
+      check(input.revision===state.revision,403,'Start a new collaboration session.');
+    authentication(enrollment||record);
+    if(enrollment&&!record)authentication(!this.first('SELECT 1 FROM station_devices WHERE id=?',input.device));
+    authentication(input.until>now&&input.proof.until>now&&
+      !this.first('SELECT 1 FROM station_proofs WHERE device=? AND nonce=?',input.device,input.proof.nonce));
+    const cleanup=CLEANUP.has(op);
+    if(!this.daily.reserve(cleanup?'cleanup':'requests',now,cleanup?PRODUCTION_LIMITS.cleanup:this.requestLimit)){
+      const error=new Rejected(429,'The online service reached its daily limit. Try again after 00:00 UTC.');
+      error.retryAfter=Math.ceil((device.DAY-now%device.DAY)/1000);
+      throw error;
+    }
+    this.db.exec('INSERT INTO station_proofs VALUES(?,?,?)',input.device,input.proof.nonce,input.proof.until);
+    if(enrollment||op==='device-grant'){
+      check(this.rate(input.device,'device',now,6),429,'Too many device requests. Try again in a minute.');
+      const claims={audience:this.env.STATION_BETA_AUDIENCE,device:input.device,key:input.key};
+      if(enrollment){
+        const used=this.first('SELECT device FROM station_eligibility WHERE id=?',input.eligibility);
+        if(used?.device===input.device&&record){
+          return {receipt:{...claims,roles:JSON.parse(record.roles),type:'device',until:record.until}};
+        }
+        check(!used&&!this.first('SELECT 1 FROM station_devices WHERE id=?',input.device),
+          409,'This eligibility has already been used.');
+        check(this.first('SELECT COUNT(*) AS count FROM station_devices WHERE revoked=0').count<MAX_DEVICES,429,
+          'The beta has reached its device limit.');
+        const until=now+30*device.DAY;
+        this.db.exec('INSERT INTO station_eligibility VALUES(?,?,?)',input.eligibility,input.device,input.until);
+        this.db.exec('INSERT INTO station_devices(id,roles,until) VALUES(?,?,?)',input.device,JSON.stringify(input.roles),until);
+        return {receipt:{...claims,roles:input.roles,type:'device',until}};
+      }
+      return {renewable,grant:{...claims,type:'grant',roles:JSON.parse(record.roles),revision:state.revision,
+        until:Math.min(record.until,now+device.GRANT_MS)}};
+    }
+    if(op==='relay-socket')return this.relay.socket(input.ticketHash,input.device,now,check);
+    check(cleanup||this.rate(input.device,op==='join'?'join':'session',now,op==='join'?12:120),
+      429,'Too many session requests. Try again in a minute.');
+    if(op==='start'){
+      const current=this.first('SELECT id FROM rooms WHERE admission=?',input.device);
+      check(!current||current.id===input.body.roomId,429,'This device already hosts a session.');
+    }
+    const {body}=input, grantUntil=Math.min(record.until,input.until);
+    const existing=op==='start'&&this.first('SELECT 1 FROM rooms WHERE id=?',body.roomId);
+    const result=this.operate(op,body,input.device,input.credential,now,grantUntil);
+    if(!renewable)return result;
+    if(op==='start'){
+      if(!existing)this.activeLeases.started(body.roomId,now);
+      return {...result,renewable:Boolean(this.activeLeases.room(body.roomId))};
+    }
+    if(op==='join'&&this.activeLeases.room(result.roomId)){
+      this.activeLeases.joined(result.peerId,grantUntil);
+      return {...result,renewable:true};
+    }
+    const active=(op==='host-poll'||op==='guest-poll')&&this.activeLeases.room(body.roomId);
+    if(!active)return result;
+    if(op==='host-poll'){
+      const expiresAt=this.activeLeases.hostPoll(body.roomId,grantUntil,active.until);
+      return {...this.operate(op,body,input.device,input.credential,now,grantUntil),expiresAt};
+    }
+    if(this.activeLeases.first('SELECT 1 FROM station_active_guests WHERE id=?',body.peerId)){
+      const expiresAt=this.activeLeases.guestPoll(body.roomId,body.peerId,grantUntil);
+      return {...this.operate(op,body,input.device,input.credential,now,grantUntil),expiresAt};
+    }
+    return result;
+  }
+  async fetch(request){
+    try{
+      check(configured(this.env),503,'Online collaboration is unavailable.');
+      const op=new URL(request.url).pathname.slice(1), socket=op==='relay-socket';
+      const input=socket?JSON.parse(request.headers.get('x-station-verified')):await request.json();
+      const now=Date.now();
+      if(await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(now+60_000);
+      const result=this.ctx.storage.transactionSync(()=>{
+        this.prune(now);
+        try{return this.process(op,input,now);}
+        catch(error){if(error instanceof Rejected)return failure(error);throw error;}
+      });
+      if(result instanceof Response)return result;
+      if(result.service){
+        // The transaction has invalidated session state before sending closes.
+        if(result.closeSockets)this.closeServiceSockets();
+        return json(result.service);
+      }
+      if(result.grant)return json({grant:await issue(this.env,result.grant),expiresAt:result.grant.until,renewable:result.renewable});
+      if(result.receipt)return json({receipt:await issue(this.env,result.receipt)});
+      if(result.challenge)return json({challenge:await issue(this.env,result.challenge)});
+      return json(result);
+    }catch(error){return failure(error);}
+  }
+  webSocketMessage(socket,message){
+    if(this.serviceState().paused){
+      if(socket.readyState===1)socket.close(1000,'Online collaboration paused.');
+      return;
+    }
+    super.webSocketMessage(socket,message);
+  }
+  async alarm(){
+    if(this.serviceState().paused)this.closeServiceSockets();
+    await super.alarm();
+  }
+}

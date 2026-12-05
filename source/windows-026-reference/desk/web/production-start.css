@@ -1,0 +1,32 @@
+/* Match Scenic's top-left hierarchy while keeping full accessible targets. */
+.sidebar{overflow-y:auto}
+.sidebar > *{flex-shrink:0}
+.sidebar .brand{align-items:center;gap:10px;margin:0 0 20px;min-width:0}
+.brand-copy{display:block;min-width:0}
+.brand .brand-title{display:block;font:16px/1.25 "SP Headings",Futura,sans-serif;letter-spacing:.3px}
+.brand .brand-edition[data-platform-label]{display:block;margin:5px 0 0;font:10px/1.4 Futura,sans-serif;letter-spacing:.6px}
+.brand .software-credit{display:block;margin:7px 0 0;font:8px/1.5 Futura,sans-serif;letter-spacing:0;color:var(--muted);white-space:normal}
+.brand .sidebar-save{display:flex;align-items:baseline;gap:5px;margin:6px 0 0;font:8px/1.5 Futura,sans-serif;color:var(--muted);letter-spacing:0}
+.brand .sidebar-save .status-dot{width:5px;height:5px;flex-shrink:0}
+.brand .sidebar-save[data-state="pending"] .status-dot{opacity:.45}
+.brand .sidebar-save[data-state="error"]{color:var(--accent-ink,#a81231)}
+.production-picker-heading{margin:0 0 4px;gap:8px}
+.production-picker-heading .project-label{font-size:12px;color:var(--ink);font-weight:500}
+.production-picker-heading #new-open{display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:44px;min-width:44px;min-height:44px;border:0;border-radius:6px;padding:6px;background:transparent;color:var(--ink)}
+#new-open .new-production-glyph{font:400 18px/1 Futura,"Century Gothic",sans-serif;letter-spacing:0}
+.production-picker-heading #new-open:hover{background:var(--hover,var(--bg))}
+.sidebar #project-picker{margin-bottom:9px}
+.ipad-app .sidebar .brand{grid-row:1/4;margin-bottom:0}
+.ipad-app .sidebar .brand .software-credit,.ipad-app .sidebar .brand .sidebar-save{margin-left:0;margin-right:0;align-self:auto}
+.ipad-app .sidebar #project-picker{height:44px;min-height:44px;padding:8px 10px;line-height:1.3}
+@media(min-width:1101px){.ipad-app .sidebar .brand{gap:5px}.ipad-app .brand .brand-title{font-size:14px}}
+@media(max-width:599px){.sidebar .brand{margin-bottom:12px}.brand .brand-title{font-size:16px}.brand .software-credit{font-size:8px}.brand .sidebar-save{margin-top:6px}}
+@media(max-width:760px){.sidebar .brand{margin-bottom:0}}
+@media(min-width:761px){body:not(.ipad-app) .sidebar .brand{gap:5px}body:not(.ipad-app) .brand .brand-title{font-size:14px}}
+@media(min-width:761px) and (max-width:1100px){
+ body:not(.ipad-app) .sidebar .sp-logo-frame{width:35px;height:53px}
+ body:not(.ipad-app) .sidebar .sp-logo-frame img{width:60px;height:60px;left:-13px;top:-4px}
+}
+@media(max-height:780px) and (min-width:761px){.sidebar .brand{margin-bottom:12px}}
+
+@media(min-width:600px) and (max-width:1100px){.ipad-app .production-picker-heading{grid-row:1;margin:0;align-self:start}.ipad-app .sidebar #project-picker{grid-row:2;align-self:start}.ipad-app .sidebar .brand{grid-row:1/3}}

@@ -1,0 +1,51 @@
+{
+  "appId": "org.squidproductions.productionstation.local",
+  "productName": "Production Station",
+  "executableName": "Production Station",
+  "directories": {
+    "output": "../build/local"
+  },
+  "extraMetadata": {
+    "name": "production-station",
+    "description": "Local Production Station test",
+    "version": "0.2.4"
+  },
+  "files": [
+    "desktop/**",
+    "!desktop/update*",
+    "!desktop/preview-location.cjs",
+    "!desktop/data-location.cjs",
+    "core/**",
+    "web/**",
+    "station/desk-preload.cjs",
+    "station/desk-runtime.cjs",
+    "station/linked-project.cjs",
+    "package.json",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "licenses/**"
+  ],
+  "extraResources": [
+    {
+      "from": "../desk",
+      "to": "desk",
+      "filter": [
+        "**/*",
+        "!**/__pycache__/**",
+        "!index.html"
+      ]
+    }
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "publish": null,
+  "mac": {
+    "target": [
+      "dir"
+    ],
+    "identity": null,
+    "hardenedRuntime": false,
+    "category": "public.app-category.productivity",
+    "icon": "station/station.icns"
+  }
+}

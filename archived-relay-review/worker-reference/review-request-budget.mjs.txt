@@ -1,0 +1,31 @@
+export const PRODUCTION_LIMITS=Object.freeze({
+  requests:10000,
+  cleanup:128,
+  relayAttempts:24,
+  installChallenges:64,
+  installAdmissions:16,
+  rooms:8
+});
+
+export class DailyBudget {
+  constructor(sql) {
+    this.sql=sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS station_daily_usage(
+      bucket TEXT PRIMARY KEY, utc_day INTEGER NOT NULL, spent INTEGER NOT NULL
+    )`);
+  }
+
+  reserve(bucket, now, limit) {
+    if(!Object.hasOwn(PRODUCTION_LIMITS,bucket)||!Number.isSafeInteger(now)
+      ||!Number.isSafeInteger(limit)||limit<1||limit>PRODUCTION_LIMITS[bucket]) {
+      throw Error('Invalid collaboration budget.');
+    }
+    const day=Math.floor(now/86_400_000);
+    const accepted=this.sql.exec(`INSERT INTO station_daily_usage VALUES(?,?,1)
+      ON CONFLICT(bucket) DO UPDATE SET utc_day=excluded.utc_day,
+        spent=CASE WHEN excluded.utc_day>utc_day THEN 1 ELSE spent+1 END
+      WHERE excluded.utc_day>utc_day OR (excluded.utc_day=utc_day AND spent<?)
+      RETURNING spent`,bucket,day,limit).toArray();
+    return accepted.length!==0;
+  }
+}

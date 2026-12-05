@@ -1,0 +1,9 @@
+.inputs/
+.toolchain/
+.desk-baseline/
+.desk-tree.json
+**/node_modules/
+build/
+evidence/
+**/__pycache__/
+!desk/web/vendor/pdfjs/legacy/build/

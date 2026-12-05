@@ -1,0 +1,6 @@
+{
+  "extends": "./station/electron-builder.json",
+  "appId": "org.squidproductions.productionstation.qa",
+  "extraMetadata": { "stationQA": true },
+  "directories": { "output": "../build/qa" }
+}
